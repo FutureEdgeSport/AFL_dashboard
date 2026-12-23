@@ -1,0 +1,19 @@
+# The dashboard is designed dark — charts, cards, pills and table styling all
+# assume a dark canvas. Without this, Streamlit follows each viewer's OS theme
+# and the site renders unreadable on a light-themed machine (the sidebar nav and
+# page footers drop to ~1.1:1 contrast, i.e. invisible).
+#
+# base = "dark" reproduces exactly what dark-mode viewers already see
+# (background #0E1117), it just stops the light variant from ever being used.
+#
+# NOTE: this does NOT change the CSS `prefers-color-scheme` media query, which
+# follows the OS regardless. Custom HTML blocks in app.py must therefore be
+# styled for dark unconditionally — do not gate their colours on that query.
+[theme]
+base = "dark"
+
+# Streamlit paints its own widgets (multiselect tags, sliders, checkboxes,
+# focus rings) with primaryColor. The default #FF4B4B gave white-on-red at
+# 3.30:1 on every multiselect chip. This matches --accent in app.py's token
+# block; change both together.
+primaryColor = "#e8b931"

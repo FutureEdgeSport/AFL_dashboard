@@ -6,6 +6,10 @@ openpyxl>=3.1.5
 protobuf>=4.0.0,<7
 pyarrow>=17.0.0
 numpy>=1.26.4
-pillow>=10.0.0
+# streamlit 1.54 requires pillow<13; reportlab 5.x requires pillow>=13, so
+# reportlab is held at 4.x. Raise it only when streamlit's pin moves.
+pillow>=10.0.0,<13
+reportlab>=4.0,<5
+python-pptx>=1.0.2
 plotly==6.5.2
 scikit-learn>=1.0.0

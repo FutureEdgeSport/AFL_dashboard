@@ -5,6 +5,9 @@ import math
 import string
 import textwrap
 import base64
+import html as html_lib
+import io as _io
+import datetime as _dt
 from collections import defaultdict
 from typing import Optional, Any, Tuple, List, Dict
 
@@ -328,22 +331,177 @@ def get_trend_indicator(current_val: float, prev_val: Optional[float] = None) ->
 # ============================================================================
 CARD_CSS = """
 <style>
+/* ============================================================
+DESIGN TOKENS  (Stage 2 -- see docs/DESIGN_UPLIFT.md)
+Use these rather than raw hex. Surfaces step up in lightness:
+body -> header -> card -> mid -> high. Depth comes from tone
+stepping, NOT from heavy drop shadows.
+Mirrored into the table iframe in render_sortable_table(): an
+iframe is a separate document and does not inherit custom
+properties from this page.
+!! INDENTATION WARNING !!
+st.markdown() runs this through a markdown parser before the
+HTML is emitted, and ANY line indented 4+ spaces is treated as
+a fenced code block -- which terminates the HTML and dumps the
+rest of the app on screen as literal text. Keep every line in
+this string indented by at most 2 spaces.
+============================================================ */
+:root {
+/* Surfaces */
+--body-bg:       #0e1117;
+--header-bg:     #131720;
+--card-bg:       #171b24;
+--card-bg-hover: #1c212b;
+--surface-mid:   #212733;
+--surface-high:  #2b323f;
+/* Accent -- FutureEdge gold, used SPARINGLY: active nav, focus ring,
+the single most important figure on a page. Deliberately NOT #FFD700:
+that value is the "Average" tier and must keep meaning one thing.
+Change this line (and primaryColor in .streamlit/config.toml) to re-brand. */
+--accent:        #e8b931;
+--accent-hover:  #f2c94c;
+--accent-dim:    rgba(232,185,49,0.12);
+--accent-border: rgba(232,185,49,0.40);
+/* Text ramp -- all pass WCAG AA on --card-bg */
+--white:         #eceef1;
+--white-dim:     #c3c9d1;
+--muted-light:   #a3abb5;
+--muted:         #8a939e;
+/* Hairlines */
+--border:        rgba(255,255,255,0.07);
+--border-light:  rgba(255,255,255,0.11);
+/* Functional colour -- reserved for meaning, never decoration */
+--pos:           #3fb97a;
+--neg:           #ef6b6b;
+--warn:          #f0a24b;
+--pos-bg:        rgba(63,185,122,0.12);
+--neg-bg:        rgba(239,107,107,0.12);
+/* Type -- one stack for the page AND the table iframes, so tables stop
+looking like a different app pasted in. Fixed rem steps: never nest `em`,
+which compounds (that is where the 9.2px text came from). */
+--font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
+--fs-xs:   0.75rem;
+--fs-sm:   0.8125rem;
+--fs-base: 0.875rem;
+--fs-md:   1rem;
+--fs-lg:   1.25rem;
+--fs-xl:   1.625rem;
+--fs-2xl:  2.5rem;
+/* Shape + motion */
+--radius:        12px;
+--radius-sm:     8px;
+--shadow-card:   0 1px 2px rgba(0,0,0,0.35);
+--shadow-hover:  0 4px 16px rgba(0,0,0,0.45);
+--trans-fast:    border-color .15s ease, box-shadow .15s ease, background .15s ease;
+}
+/* One font stack across the app. Icon fonts are spared -- overriding them
+turns every icon into tofu. */
+.stApp, .stApp p, .stApp span, .stApp div, .stApp label, .stApp button,
+.stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp h5, .stApp h6,
+.stApp input, .stApp select, .stApp textarea { font-family: var(--font); }
+.stApp [class*="material-symbols"],
+.stApp [class*="material-icons"],
+.stApp .material-symbols-rounded { font-family: 'Material Symbols Rounded' !important; }
+/* Digits share one advance width so figures line up down a column. */
+.stApp { font-variant-numeric: tabular-nums; }
+/* Keyboard focus was invisible before this. */
+.stApp :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+@media (prefers-reduced-motion: reduce) {
+.stApp *, .stApp *::before, .stApp *::after { transition: none !important; animation: none !important; }
+}
+/* Streamlit hard-codes white text on multiselect tags whatever primaryColor
+is, which on the gold accent is 1.84:1. Force dark ink: 10.0:1. */
+.stApp span[data-baseweb="tag"],
+.stApp span[data-baseweb="tag"] * { color: #111418 !important; }
+.stApp span[data-baseweb="tag"] svg { fill: #111418 !important; }
+/* ---- Sticky top bar -------------------------------------------------
+Streamlit wraps every element in a stElementContainer, and THAT is the
+flow child of the scrolling column -- so sticky has to go on the wrapper,
+not on our own div, or it has no room to travel. :has() lets us reach it.
+Parked at 60px because Streamlit's own toolbar is 60px tall, opaque and
+z-index 999990; at top:0 the bar would simply hide behind it. */
+div[data-testid="stElementContainer"]:has(.fe-topbar) {
+position: sticky;
+top: 60px;
+z-index: 100;
+background: var(--body-bg);
+padding: 4px 0 10px;
+}
+.fe-topbar {
+display: flex;
+align-items: center;
+justify-content: space-between;
+gap: 16px;
+height: 46px;
+padding: 0 14px;
+background: var(--header-bg);
+border: 1px solid var(--border);
+border-radius: var(--radius-sm);
+box-shadow: var(--shadow-card);
+}
+.fe-tb-l, .fe-tb-r { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.fe-tb-ico { display: inline-flex; color: var(--muted); flex: none; }
+.fe-tb-sec { font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
+.fe-tb-sep { color: var(--border-light); flex: none; }
+.fe-tb-title {
+font-size: var(--fs-md);
+font-weight: 600;
+color: var(--white);
+letter-spacing: -0.01em;
+white-space: nowrap;
+overflow: hidden;
+text-overflow: ellipsis;
+}
+.fe-tb-sub { font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fe-tb-chip {
+display: inline-flex;
+align-items: center;
+gap: 6px;
+height: 26px;
+padding: 0 10px;
+border-radius: 999px;
+background: var(--surface-mid);
+border: 1px solid var(--border);
+color: var(--white-dim);
+font-size: var(--fs-xs);
+font-weight: 500;
+white-space: nowrap;
+}
+.fe-tb-chip b { color: var(--white); font-weight: 600; }
+.fe-tb-kbd {
+display: inline-flex;
+align-items: center;
+gap: 5px;
+height: 26px;
+padding: 0 9px;
+border-radius: 6px;
+background: var(--body-bg);
+border: 1px solid var(--border-light);
+color: var(--muted);
+font-size: 11px;
+cursor: pointer;
+}
+.fe-tb-kbd:hover { color: var(--white); border-color: var(--accent-border); }
+@media (max-width: 1150px) { .fe-tb-sub, .fe-tb-sec, .fe-tb-sep { display: none; } }
+@media (max-width: 900px) { .fe-tb-kbd { display: none; } }
+</style>
+<style>
 /* Unified Card Design */
 .fe-card {
-    background: linear-gradient(135deg, rgba(30, 30, 46, 0.95) 0%, rgba(42, 42, 62, 0.95) 100%);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 16px;
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
     padding: 20px;
     margin: 10px 0;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
-    transition: transform 0.2s ease, box-shadow 0.2s ease;
+    box-shadow: var(--shadow-card);
+    transition: var(--trans-fast);
 }
 .fe-card:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.4);
+    background: var(--card-bg-hover);
+    border-color: var(--border-light);
 }
 .fe-card-header {
-    font-size: 1.2em;
+    font-size: var(--fs-md);
     font-weight: 700;
     margin-bottom: 12px;
     color: #fff;
@@ -352,14 +510,14 @@ CARD_CSS = """
     gap: 10px;
 }
 .fe-card-content {
-    color: rgba(255, 255, 255, 0.85);
+    color: var(--white-dim);
 }
 .fe-card-footer {
     margin-top: 12px;
     padding-top: 12px;
-    border-top: 1px solid rgba(255, 255, 255, 0.1);
-    font-size: 0.85em;
-    color: rgba(255, 255, 255, 0.6);
+    border-top: 1px solid var(--border);
+    font-size: var(--fs-xs);
+    color: var(--muted);
 }
 /* Favorite star button */
 .fe-star {
@@ -371,7 +529,7 @@ CARD_CSS = """
     transform: scale(1.2);
 }
 .fe-star-active {
-    color: #FFD700;
+    color: var(--accent);
 }
 .fe-star-inactive {
     color: rgba(255, 255, 255, 0.3);
@@ -388,15 +546,15 @@ CARD_CSS = """
     font-size: 0.9em;
 }
 .fe-breadcrumb a {
-    color: rgba(255, 255, 255, 0.7);
+    color: var(--muted-light);
     text-decoration: none;
     transition: color 0.15s ease;
 }
 .fe-breadcrumb a:hover {
-    color: #00D26A;
+    color: var(--white);
 }
 .fe-breadcrumb-separator {
-    color: rgba(255, 255, 255, 0.3);
+    color: var(--muted);
 }
 .fe-breadcrumb-current {
     color: #fff;
@@ -410,10 +568,10 @@ CARD_CSS = """
     margin: 8px 0;
 }
 .fe-sidebar-title {
-    font-size: 0.75em;
+    font-size: var(--fs-xs);
     text-transform: uppercase;
-    letter-spacing: 0.1em;
-    color: rgba(255, 255, 255, 0.5);
+    letter-spacing: 0.08em;
+    color: var(--muted);
     margin-bottom: 8px;
 }
 .fe-sidebar-item {
@@ -447,6 +605,35 @@ CARD_CSS = """
     transform: translateY(-2px);
     box-shadow: 0 4px 12px rgba(0, 210, 106, 0.4);
 }
+/* Skeleton placeholders. Shown while a page's heavy models run so the
+layout arrives before the data does, instead of a blank screen. */
+.fe-skel-wrap { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 10px; }
+.fe-skel {
+background: linear-gradient(90deg, var(--surface-mid) 25%, var(--surface-high) 37%, var(--surface-mid) 63%);
+background-size: 400% 100%;
+border-radius: var(--radius-sm);
+animation: fe-shimmer 1.4s ease-in-out infinite;
+}
+@keyframes fe-shimmer { 0% { background-position: 100% 0; } 100% { background-position: 0 0; } }
+@media (prefers-reduced-motion: reduce) { .fe-skel { animation: none; } }
+/* Equal-height cards across a column row. Streamlit stretches the columns
+themselves, but every wrapper below them is content-height, so a card's
+height:100% resolves against an auto-height parent and does nothing. The
+height has to be chained down: column -> vertical block -> element container
+-> stMarkdown -> its unnamed flex child (which also centres, so it needs
+stretch) -> markdown container -> the card. Scoped to columns that actually
+hold a .fe-card so no other layout is touched. */
+div[data-testid="stColumn"]:has(.fe-card) { display: flex; flex-direction: column; }
+div[data-testid="stColumn"]:has(.fe-card) > div[data-testid="stVerticalBlock"] { flex: 1 1 auto; }
+div[data-testid="stColumn"] div[data-testid="stElementContainer"]:has(.fe-card),
+div[data-testid="stColumn"] div[data-testid="stMarkdown"]:has(.fe-card),
+div[data-testid="stColumn"] div[data-testid="stMarkdownContainer"]:has(.fe-card) {
+flex: 1 1 auto; display: flex; flex-direction: column;
+}
+div[data-testid="stColumn"] div[data-testid="stMarkdown"]:has(.fe-card) > div {
+flex: 1 1 auto; display: flex; flex-direction: column; align-items: stretch;
+}
+div[data-testid="stColumn"] .fe-card { flex: 1 1 auto; }
 </style>
 """
 
@@ -565,10 +752,14 @@ def render_sortable_table(html_table: str, height: Optional[int] = None):
     Uses st.components.v1.html() which properly executes JavaScript.
     The table HTML should use class='fe-table fe-sortable' for styling.
     """
-    # Calculate height based on content if not provided
+    # First-paint height estimate only. The in-frame auto-fit script below
+    # measures the real content and resizes the iframe to match, so this value
+    # just needs to be close enough to avoid a visible jump. There is
+    # deliberately NO maximum: tables must never scroll inside themselves --
+    # the page scrolls instead.
     row_count = html_table.count('<tr>') - 1  # Subtract header row
     if height is None:
-        height = min(max(200, row_count * 45 + 80), 800)  # Min 200, max 800
+        height = max(200, row_count * 72 + 90)
     
     # Full HTML document with embedded CSS and JS
     full_html = f'''
@@ -576,40 +767,77 @@ def render_sortable_table(html_table: str, height: Optional[int] = None):
     <html>
     <head>
     <style>
+    /* Token mirror -- an iframe is a separate document and does not inherit
+       custom properties from the page. Keep in sync with CARD_CSS :root. */
+    :root {{
+      --card-bg:       #171b24;
+      --header-bg:     #131720;
+      --surface-mid:   #212733;
+      --surface-high:  #2b323f;
+      --accent:        #e8b931;
+      --white:         #eceef1;
+      --white-dim:     #c3c9d1;
+      --muted-light:   #a3abb5;
+      --muted:         #8a939e;
+      --border:        rgba(255,255,255,0.07);
+      --border-light:  rgba(255,255,255,0.11);
+      --radius:        12px;
+      --shadow-card:   0 1px 2px rgba(0,0,0,0.35);
+      --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter",
+              "Segoe UI", system-ui, sans-serif;
+      --fs-xs:   0.75rem;
+      --fs-sm:   0.8125rem;
+      --fs-base: 0.875rem;
+    }}
     body {{
         margin: 0;
         padding: 0;
         background: transparent;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        font-family: var(--font);
+        /* Digits share one advance width so columns of numbers line up. */
+        font-variant-numeric: tabular-nums;
+    }}
+    @media (prefers-reduced-motion: reduce) {{
+        * {{ transition: none !important; animation: none !important; }}
     }}
     .fe-table {{
         width: 100%;
         border-collapse: separate;
         border-spacing: 0;
-        background: linear-gradient(135deg, #1e1e2e 0%, #2a2a3e 100%);
-        border-radius: 12px;
+        background: var(--card-bg);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
         overflow: hidden;
-        box-shadow: 0 8px 32px rgba(0,0,0,0.4);
-        font-size: 14px;
+        box-shadow: var(--shadow-card);
+        font-size: var(--fs-base);
     }}
     .fe-table thead th {{
-        background: linear-gradient(135deg, #12121a 0%, #1a1a2e 100%);
-        color: #FFFFFF;
-        padding: 14px 10px;
+        background: var(--header-bg);
+        color: var(--muted-light);
+        padding: 11px 7px;
         text-align: center;
-        font-weight: 800;
-        font-size: 0.85em;
+        font-weight: 500;
+        /* Fixed step, not `em`: nesting em compounded down to 9.2px text. */
+        font-size: var(--fs-xs);
         text-transform: uppercase;
-        letter-spacing: 0.5px;
-        border-bottom: 2px solid rgba(255,255,255,0.1);
+        letter-spacing: 0.04em;
+        border-bottom: 1px solid var(--border-light);
         cursor: pointer;
         position: relative;
         user-select: none;
         transition: background 0.2s ease;
     }}
+    /* Header row is translated by the stick-head script below as the PAGE
+       scrolls. CSS position:sticky cannot be used here: the iframe is sized to
+       its full content, so it has no scrollport of its own to stick within. */
+    .fe-table thead {{
+        position: relative;
+        z-index: 3;
+        will-change: transform;
+    }}
     .fe-table thead th:hover {{
-        background: linear-gradient(135deg, #2a2a3e 0%, #3a3a4e 100%);
-        color: #FFD700;
+        background: var(--surface-mid);
+        color: var(--white);
     }}
     .fe-table thead th::after {{
         content: ' ⇅';
@@ -619,34 +847,69 @@ def render_sortable_table(html_table: str, height: Optional[int] = None):
     .fe-table thead th.sort-asc::after {{
         content: ' ▲';
         opacity: 1;
-        color: #FFD700;
+        color: var(--accent);
     }}
     .fe-table thead th.sort-desc::after {{
         content: ' ▼';
         opacity: 1;
-        color: #FFD700;
+        color: var(--accent);
     }}
     .fe-table tbody td {{
-        padding: 12px 10px;
+        padding: 10px 8px;
         text-align: center;
-        font-weight: 600;
-        color: #E0E0E0;
-        border-bottom: 1px solid rgba(255,255,255,0.06);
+        font-weight: 500;
+        color: var(--white-dim);
+        border-bottom: 1px solid var(--border);
+    }}
+    .fe-table tbody tr:last-child td {{
+        border-bottom: none;
     }}
     .fe-table tbody td:first-child {{
         text-align: left;
-        padding-left: 16px;
-        font-weight: 700;
-        color: #FFFFFF;
+        padding-left: 14px;
+        font-weight: 600;
+        color: var(--white);
     }}
     .fe-table tbody tr {{
-        transition: all 0.2s ease;
+        transition: background 0.15s ease;
     }}
+    /* Hairline rows rather than zebra striping: with 160+ coloured pills on
+       some tables, a striped background is one more thing competing for the
+       eye. The hover row is the only banding left. */
     .fe-table tbody tr:hover {{
-        background: rgba(255,215,0,0.1) !important;
+        background: rgba(255,255,255,0.04) !important;
     }}
-    .fe-table tbody tr:nth-child(even) {{
-        background: rgba(0,0,0,0.15);
+    /* Applied by alignNumericColumns() to columns that hold bare numbers.
+       Cells containing pills or badges are skipped and stay centred. */
+    .fe-table tbody td.fe-num {{
+        text-align: right;
+        padding-right: 12px;
+        font-variant-numeric: tabular-nums;
+    }}
+    .fe-table thead th.fe-num-h {{
+        text-align: right;
+        padding-right: 12px;
+    }}
+    /* Wide tables only (class added by the script when the table genuinely
+       overflows): pin the label column so it stays readable while the numeric
+       columns scroll sideways. Narrow tables are left completely alone. */
+    .fe-table.fe-hscroll tbody td:first-child,
+    .fe-table.fe-hscroll thead th:first-child {{
+        position: sticky;
+        left: 0;
+        z-index: 2;
+        background: var(--card-bg);
+        box-shadow: 1px 0 0 var(--border-light);
+    }}
+    .fe-table.fe-hscroll thead th:first-child {{
+        z-index: 4;
+        background: var(--header-bg);
+    }}
+    /* The light table variant needs a light pinned column, or the label
+       rail reads as a dark band across a white table. */
+    .fe-table-light.fe-hscroll tbody td:first-child {{
+        background: #fafafa;
+        box-shadow: 1px 0 0 rgba(0,0,0,0.12);
     }}
     .fe-table-light {{
         background: #ffffff !important;
@@ -668,32 +931,31 @@ def render_sortable_table(html_table: str, height: Optional[int] = None):
         display: inline-block;
         padding: 3px 8px;
         border-radius: 4px;
-        font-weight: 800;
-        font-size: 0.85em;
+        font-weight: 700;
+        font-size: var(--fs-xs);
     }}
     .ct-pill {{
         display: inline-block;
-        min-width: 60px;
-        padding: 5px 16px;
-        border-radius: 12px;
-        font-weight: 700;
-        font-size: 0.85em;
-        letter-spacing: 0.02em;
+        min-width: 44px;
+        padding: 4px 10px;
+        border-radius: 999px;
+        font-weight: 600;
+        font-size: var(--fs-xs);
+        letter-spacing: 0.01em;
         text-align: center;
         white-space: nowrap;
-        box-shadow: 0 1px 4px rgba(0,0,0,0.25);
         line-height: 1.4;
     }}
     .ct-fa {{
-        min-width: 50px;
-        padding: 5px 14px;
-        font-size: 0.78em;
+        min-width: 40px;
+        padding: 4px 9px;
+        font-size: var(--fs-xs);
         text-transform: uppercase;
-        letter-spacing: 0.06em;
+        letter-spacing: 0.05em;
     }}
     .ct-cap {{
-        font-weight: 700;
-        color: #FFD700 !important;
+        font-weight: 600;
+        color: var(--white) !important;
         font-family: 'SF Mono', 'Fira Code', 'Consolas', monospace;
         font-size: 0.88em;
     }}
@@ -707,6 +969,127 @@ def render_sortable_table(html_table: str, height: Optional[int] = None):
         if (!table) return;
         
         const headers = table.querySelectorAll('thead th');
+
+        // ── Auto-fit ────────────────────────────────────────────────────────
+        // Grow this iframe to its content height so the PAGE scrolls and the
+        // table never scrolls inside itself. The iframe is a same-origin
+        // srcdoc frame, so window.frameElement is reachable from in here.
+        let lastH = 0;
+        function fitFrame() {{
+            const fe = window.frameElement;
+            if (!fe) return;
+            const h = Math.ceil(document.documentElement.scrollHeight) + 2;
+            if (!h || Math.abs(h - lastH) < 2) return;   // guard resize loops
+            lastH = h;
+            fe.style.height = h + 'px';
+            fe.setAttribute('height', h);
+            const wrap = fe.closest('[data-testid="stIFrame"]') || fe.parentElement;
+            if (wrap) wrap.style.height = h + 'px';
+        }}
+        fitFrame();
+        window.addEventListener('load', fitFrame);
+        if (window.ResizeObserver) {{
+            new ResizeObserver(fitFrame).observe(document.body);
+        }}
+
+        // ── Right-align genuine number columns ──────────────────────────────
+        // A column qualifies only if every cell is plain text (no pill/badge
+        // markup) and at least 80% of its non-blank cells parse as numbers.
+        function alignNumericColumns() {{
+            const tbody = table.querySelector('tbody');
+            if (!tbody) return;
+            const rows = Array.from(tbody.rows);
+            if (!rows.length) return;
+            // Plain numbers, money, percentages -- and ordinals (1st, 62nd,
+            // 18th), which read as ranks and belong right-aligned too.
+            const numRe = /^[+-]?[$]?[0-9][0-9,]*([.][0-9]+)?(%|st|nd|rd|th)?$/i;
+            const colCount = headers.length || rows[0].cells.length;
+            for (let c = 0; c < colCount; c++) {{
+                let total = 0, numeric = 0, plain = true;
+                for (const row of rows) {{
+                    const cell = row.cells[c];
+                    if (!cell) continue;
+                    if (cell.children.length) {{ plain = false; break; }}
+                    const txt = cell.textContent.trim();
+                    if (!txt || txt === '-' || txt === '\u2014') continue;
+                    total++;
+                    if (numRe.test(txt)) numeric++;
+                }}
+                if (!plain || total === 0) continue;
+                if (numeric / total < 0.8) continue;
+                for (const row of rows) {{
+                    if (row.cells[c]) row.cells[c].classList.add('fe-num');
+                }}
+                if (headers[c]) headers[c].classList.add('fe-num-h');
+            }}
+        }}
+        alignNumericColumns();
+
+        // ── Pin the label column only when the table really overflows ────
+        function markHorizontalOverflow() {{
+            const overflowing =
+                document.body.scrollWidth > document.documentElement.clientWidth + 1;
+            table.classList.toggle('fe-hscroll', overflowing);
+        }}
+        markHorizontalOverflow();
+        window.addEventListener('resize', markHorizontalOverflow);
+
+        // ── Stick the header to the top of the viewport while scrolling ─────
+        // Degrades to nothing if the parent scroll container can't be found.
+        function initStickHead() {{
+            const fe = window.frameElement;
+            if (!fe) return;
+            const pdoc = fe.ownerDocument;
+            const pwin = pdoc.defaultView || window;
+            const scroller = pdoc.querySelector('section[data-testid="stMain"]')
+                          || pdoc.querySelector('section.stMain')
+                          || pdoc.scrollingElement;
+            const thead = table.querySelector('thead');
+            if (!scroller || !thead) return;
+            let ticking = false;
+            function update() {{
+                ticking = false;
+                const frameTop = fe.getBoundingClientRect().top;
+                const scTop = (scroller === pdoc.scrollingElement)
+                    ? 0 : scroller.getBoundingClientRect().top;
+                // Two things can cover the top of the page: Streamlit's own
+                // toolbar (opaque, z-index ~999990) and our sticky page bar.
+                // Park the table header below whichever reaches lower.
+                const bar = pdoc.querySelector('[data-testid="stHeader"]');
+                let barH = (bar && getComputedStyle(bar).visibility !== 'hidden')
+                    ? bar.getBoundingClientRect().height : 0;
+                const topwrap = pdoc.querySelector(
+                    '[data-testid="stElementContainer"]:has(.fe-topbar)');
+                const topbar = pdoc.querySelector('.fe-topbar');
+                if (topwrap && topbar) {{
+                    // Pinned state is read from the wrapper (that is what
+                    // sticky acts on), but the offset must come from the bar
+                    // itself: Streamlit height-constrains the wrapper, so the
+                    // bar overflows it by a few px and the wrapper's bottom
+                    // edge would leave the table header partly covered.
+                    if (topwrap.getBoundingClientRect().top <= barH + 2) {{
+                        barH = Math.max(
+                            barH, topbar.getBoundingClientRect().bottom + 6);
+                    }}
+                }}
+                const headH = thead.getBoundingClientRect().height;
+                const tableH = table.getBoundingClientRect().height;
+                const hidden = (scTop + barH) - frameTop;
+                const offset = Math.min(Math.max(0, hidden),
+                                        Math.max(0, tableH - headH));
+                thead.style.transform = offset > 0
+                    ? 'translateY(' + Math.round(offset) + 'px)' : '';
+            }}
+            function onScroll() {{
+                if (ticking) return;
+                ticking = true;
+                pwin.requestAnimationFrame(update);
+            }}
+            scroller.addEventListener('scroll', onScroll, {{passive: true}});
+            pwin.addEventListener('resize', onScroll);
+            update();
+        }}
+        initStickHead();
         
         headers.forEach((th, colIndex) => {{
             th.addEventListener('click', function() {{
@@ -757,6 +1140,8 @@ def render_sortable_table(html_table: str, height: Optional[int] = None):
             }});
             
             rows.forEach(row => tbody.appendChild(row));
+            alignNumericColumns();
+            fitFrame();
         }}
     }})();
     </script>
@@ -804,7 +1189,10 @@ SVG_ICON_PATHS = {
 
 # Map page names → SVG icon key
 PAGE_ICON_MAP = {
+    # One distinct icon per page: the sidebar is scanned, not read, so two
+    # pages sharing an icon costs more than a slightly loose metaphor.
     "Home":                     "home",
+    "Club Brief":               "star",
     "Club List":                "list",
     "Depth Chart":              "depth_chart",
     "Team Age Breakdown":       "person_circle",
@@ -812,19 +1200,22 @@ PAGE_ICON_MAP = {
     "Team List Summary":        "document",
     "List Breakdown - Traits":  "layers",
     "Contract Status":          "contract",
+    "Watch List":               "search",
     "Overview":                 "chart_bar",
     "Team Breakdown":           "chart_trend",
     "Team Compare":             "balance",
-    "Game Trends":                 "chart_trend",
-    "Game Predictor":             "gamepad",
+    "Game Trends":              "trending",
+    "Game Predictor":           "gamepad",
     "Game Model Scorecard":     "scorecard",
     "Best 23":                  "trophy",
-    "Ladder":                   "ladder",
+    "Team Selection Ratings":   "shield",
+    "Ladder":                   "stadium",
     "Player Profile":           "person",
-    "IDP":                      "trending",
+    "IDP":                      "runner",
     "Custom Player Comparison": "people",
-    "Player Rating Matrix":     "chart_bar",
+    "Player Rating Matrix":     "tag",
 }
+
 
 
 def _svg_inline(name, size=20, color=None):
@@ -839,6 +1230,38 @@ def _svg_inline(name, size=20, color=None):
             f'<path d="{path_d}"/></svg>')
 
 
+def build_sidebar_nav_css() -> str:
+    """CSS painting a per-page icon onto each sidebar nav button.
+
+    Streamlit buttons cannot contain HTML, so the icon is a CSS mask on
+    ::before, keyed off the `st-key-nav_<page>` class Streamlit emits (every
+    non-alphanumeric in the page name becomes a hyphen). Masking with
+    currentColor means the icon inherits the label's colour, so it dims and
+    lifts with the text instead of needing its own hover and active rules.
+    """
+    import re as _re
+    import urllib.parse as _up
+    _rules = [
+        '[class*="st-key-nav_"] button::before{content:"";display:inline-block;'
+        'width:15px;height:15px;margin-right:9px;flex:0 0 auto;'
+        'background-color:currentColor;-webkit-mask-repeat:no-repeat;'
+        'mask-repeat:no-repeat;-webkit-mask-position:center;mask-position:center;'
+        '-webkit-mask-size:contain;mask-size:contain;}',
+        '[class*="st-key-nav_"] button{justify-content:flex-start !important;}',
+    ]
+    for _page, _ikey in PAGE_ICON_MAP.items():
+        _d = SVG_ICON_PATHS.get(_ikey, "")
+        if not _d:
+            continue
+        _svg = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
+                "<path d='" + _d + "'/></svg>")
+        _uri = "data:image/svg+xml," + _up.quote(_svg, safe="")
+        _cls = "st-key-nav_" + _re.sub(r"[^A-Za-z0-9]", "-", _page)
+        _rules.append("." + _cls + ' button::before{-webkit-mask-image:url("'
+                      + _uri + '");mask-image:url("' + _uri + '");}')
+    return "\n".join(_rules)
+
+
 def _svg_for_page(page_name, size=20, color=None):
     """Return inline SVG HTML for a page by name."""
     icon_key = PAGE_ICON_MAP.get(page_name, "chart_bar")
@@ -846,71 +1269,291 @@ def _svg_for_page(page_name, size=20, color=None):
 
 
 def render_page_header(title: str, subtitle: Optional[str] = None, icon: str = "chart_bar"):
-    """Render consistent page header across all pages using SVG silhouette icons."""
-    svg_icon = _svg_inline(icon, 36)
-    subtitle_html = f'<p style="text-align: center; color: #CCCCCC; margin: 10px 0 0 0; font-size: 1.2em; font-weight: 300;">{subtitle}</p>' if subtitle else ''
-    st.markdown(f'''
-    <div style="background: linear-gradient(135deg, #1a1a1a 0%, #2a2a2a 100%);
-                padding: 40px 20px;
-                border-radius: 15px;
-                margin-bottom: 30px;
-                box-shadow: 0 8px 32px rgba(0,0,0,0.3);">
-        <h1 style="text-align: center; color: #FFFFFF; margin: 0;
-                   font-size: 2.8em; font-weight: 900;
-                   text-shadow: 2px 2px 4px rgba(0,0,0,0.5);">
-            {svg_icon} {title.upper()}
-        </h1>
-        {subtitle_html}
-    </div>
-    ''', unsafe_allow_html=True)
+    """Render the sticky page bar.
+
+    Replaces the old 210px gradient hero band. The bar pins under Streamlit's
+    toolbar as the page scrolls, so the page name and the current team stay
+    visible instead of scrolling away -- which matters now that tables run the
+    full length of the page rather than scrolling internally.
+
+    Note the section is looked up from `selected_page`, not from `title`: some
+    pages pass a title that is not their nav label (the Overview page titles
+    itself "FutureEdge AFL Dashboard").
+    """
+    svg_icon = _svg_inline(icon, 16)
+    page = st.session_state.get("selected_page", "")
+    section = next(
+        (grp for grp, pages in PAGE_GROUPS.items()
+         if page in pages and grp != "Home"),
+        "",
+    )
+    sec_html = (
+        f'<span class="fe-tb-sec">{html_lib.escape(section)}</span>'
+        f'<span class="fe-tb-sep">/</span>'
+    ) if section else ""
+    sub_html = (
+        f'<span class="fe-tb-sep">&middot;</span>'
+        f'<span class="fe-tb-sub">{html_lib.escape(subtitle)}</span>'
+    ) if subtitle else ""
+
+    # Team is the one genuinely shared piece of context (session_state
+    # .default_team). Season is deliberately NOT shown: every page keeps its
+    # own season selector (pp_season, wl_season, idp_season, ...), so a single
+    # value in the bar would be wrong as soon as a page disagreed with it.
+    team = st.session_state.get("default_team")
+    team_html = (
+        f'<span class="fe-tb-chip">Team <b>{html_lib.escape(str(team))}</b></span>'
+        if team else ""
+    )
+
+    st.markdown(
+        f'<div class="fe-topbar">'
+        f'<div class="fe-tb-l">'
+        f'<span class="fe-tb-ico">{svg_icon}</span>'
+        f'{sec_html}'
+        f'<span class="fe-tb-title">{html_lib.escape(title)}</span>'
+        f'{sub_html}'
+        f'</div>'
+        f'<div class="fe-tb-r">'
+        f'{team_html}'
+        f'<span class="fe-tb-kbd" id="fe-kbd-hint">⌘K</span>'
+        f'</div>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+
+
+def render_command_palette():
+    """Inject a Cmd/Ctrl+K command palette into the parent document.
+
+    Streamlit strips <script> out of st.markdown, so the only way to run JS is
+    components.html -- which is an iframe. That iframe is same-origin, so it
+    reaches out and builds the palette in the PARENT document, then navigates
+    by clicking the real sidebar buttons.
+
+    Driving the existing buttons rather than setting session_state directly is
+    deliberate: it keeps one routing path. A second navigation mechanism would
+    have to be kept in step with the sidebar forever.
+    """
+    items = []
+    for _grp, _pages in PAGE_GROUPS.items():
+        for _p in _pages:
+            items.append({"name": _p,
+                          "section": "" if _grp == "Home" else _grp})
+
+    js = r"""
+<script>
+(function () {
+  var PAGES = __PAGES__;
+  var pdoc, pwin;
+  try { pdoc = window.parent.document; pwin = window.parent; } catch (e) { return; }
+  if (!pdoc || !pdoc.body) return;
+  var ID = 'fe-cmdk', SID = 'fe-cmdk-style';
+
+  if (!pdoc.getElementById(SID)) {
+    var st = pdoc.createElement('style');
+    st.id = SID;
+    st.textContent = [
+      '#fe-cmdk{position:fixed;inset:0;z-index:1000000;display:none;',
+      'background:rgba(0,0,0,0.55);backdrop-filter:blur(2px);}',
+      '#fe-cmdk.open{display:block;}',
+      '#fe-cmdk .cx{position:absolute;top:14vh;left:50%;transform:translateX(-50%);',
+      'width:min(560px,92vw);background:#171b24;border:1px solid rgba(255,255,255,0.11);',
+      'border-radius:12px;box-shadow:0 24px 60px rgba(0,0,0,0.55);overflow:hidden;',
+      'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;}',
+      '#fe-cmdk input{width:100%;box-sizing:border-box;padding:15px 16px;border:0;',
+      'background:transparent;color:#eceef1;font-size:15px;outline:none;',
+      'border-bottom:1px solid rgba(255,255,255,0.07);}',
+      '#fe-cmdk input::placeholder{color:#8a939e;}',
+      '#fe-cmdk ul{list-style:none;margin:0;padding:6px;max-height:48vh;overflow-y:auto;}',
+      '#fe-cmdk li{display:flex;align-items:center;justify-content:space-between;gap:10px;',
+      'padding:9px 11px;border-radius:7px;color:#c3c9d1;font-size:13.5px;cursor:pointer;}',
+      '#fe-cmdk li .sec{color:#8a939e;font-size:11.5px;}',
+      '#fe-cmdk li[aria-selected="true"]{background:rgba(232,185,49,0.12);color:#fff;}',
+      '#fe-cmdk .empty{padding:16px;color:#8a939e;font-size:13px;text-align:center;}',
+      '#fe-cmdk .ft{display:flex;gap:14px;padding:8px 13px;border-top:1px solid rgba(255,255,255,0.07);',
+      'color:#8a939e;font-size:11px;}'
+    ].join('');
+    pdoc.head.appendChild(st);
+  }
+
+  // Rebuilt every run rather than reused. The overlay carries no state while
+  // closed, and a fresh node guarantees every listener below belongs to the
+  // realm that is currently alive -- reusing the node would leave handlers
+  // owned by a torn-down iframe.
+  var stale = pdoc.getElementById(ID);
+  if (stale) stale.remove();
+  var root = pdoc.createElement('div');
+  {
+    root.id = ID;
+    root.innerHTML =
+      '<div class="cx" role="dialog" aria-modal="true" aria-label="Command palette">' +
+      '<input type="text" placeholder="Jump to a page..." aria-label="Search pages" />' +
+      '<ul role="listbox"></ul>' +
+      '<div class="ft"><span>&uarr;&darr; navigate</span><span>&crarr; open</span>' +
+      '<span>esc close</span></div></div>';
+    pdoc.body.appendChild(root);
+  }
+  var input = root.querySelector('input');
+  var list  = root.querySelector('ul');
+  var idx = 0, shown = [];
+
+  function navTo(name) {
+    var btns = pdoc.querySelectorAll('[data-testid="stSidebar"] button');
+    for (var i = 0; i < btns.length; i++) {
+      var t = (btns[i].innerText || '').trim().replace(/^[◆◇]\s*/, '');
+      if (t === name) { btns[i].click(); return true; }
+    }
+    return false;
+  }
+  function render() {
+    var q = input.value.trim().toLowerCase();
+    shown = PAGES.filter(function (p) {
+      return !q || p.name.toLowerCase().indexOf(q) >= 0 ||
+             p.section.toLowerCase().indexOf(q) >= 0;
+    });
+    if (idx >= shown.length) idx = Math.max(0, shown.length - 1);
+    if (!shown.length) { list.innerHTML = '<div class="empty">No matching page</div>'; return; }
+    list.innerHTML = shown.map(function (p, i) {
+      return '<li role="option" aria-selected="' + (i === idx) + '" data-i="' + i + '">' +
+             '<span>' + p.name + '</span><span class="sec">' + p.section + '</span></li>';
+    }).join('');
+    var sel = list.querySelector('li[aria-selected="true"]');
+    if (sel && sel.scrollIntoView) sel.scrollIntoView({ block: 'nearest' });
+  }
+  function open_() {
+    root.classList.add('open'); input.value = ''; idx = 0; render();
+    // Focus after the browser has painted the overlay; focusing a element
+    // that was display:none a moment ago is unreliable.
+    pwin.requestAnimationFrame(function () {
+      // focus() on a parent-document element, called from inside this iframe,
+      // is ignored unless the parent window takes focus first.
+      try { pwin.focus(); } catch (e) {}
+      try { input.focus(); input.select(); } catch (e) {}
+    });
+  }
+  function close_() { root.classList.remove('open'); }
+  function choose() { if (shown[idx] && navTo(shown[idx].name)) close_(); }
+
+  {
+    input.addEventListener('input', function () { idx = 0; render(); });
+    list.addEventListener('click', function (e) {
+      var li = e.target.closest('li'); if (!li) return;
+      idx = +li.dataset.i; choose();
+    });
+    root.addEventListener('mousedown', function (e) { if (e.target === root) close_(); });
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); idx = Math.min(idx + 1, shown.length - 1); render(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); idx = Math.max(idx - 1, 0); render(); }
+      else if (e.key === 'Enter') { e.preventDefault(); choose(); }
+      else if (e.key === 'Escape') { e.preventDefault(); close_(); }
+    });
+  }
+
+  // Listeners live on the PARENT document but are defined inside this iframe.
+  // Streamlit may replace the component iframe on a rerun, which tears down
+  // the realm those closures belong to and can leave a dead listener behind.
+  // So each run detaches the previous handlers and attaches its own: exactly
+  // one live listener, always owned by the current realm.
+  function onKey(e) {
+    if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
+      e.preventDefault();
+      root.classList.contains('open') ? close_() : open_();
+    } else if (e.key === 'Escape') { close_(); }
+  }
+  function onClick(e) {
+    if (e.target && e.target.id === 'fe-kbd-hint') { e.preventDefault(); open_(); }
+  }
+  if (pwin.__feCmdkKey)   pdoc.removeEventListener('keydown', pwin.__feCmdkKey);
+  if (pwin.__feCmdkClick) pdoc.removeEventListener('click',   pwin.__feCmdkClick);
+  pwin.__feCmdkKey = onKey;
+  pwin.__feCmdkClick = onClick;
+  pdoc.addEventListener('keydown', onKey);
+  pdoc.addEventListener('click', onClick);
+  pwin.__feCmdkOpen = open_;
+})();
+</script>
+"""
+    components.html(js.replace("__PAGES__", _wl_json.dumps(items)), height=0)
 
 
 def render_footer():
     """Render professional footer on all pages."""
     st.markdown('''
     <div style="text-align: center;
-                color: rgba(255,255,255,0.4);
-                padding: 40px 20px;
-                margin-top: 60px;
-                border-top: 1px solid rgba(255,255,255,0.1);">
-        <p style="margin: 0 0 8px 0; font-weight: 600;">
+                color: var(--muted);
+                padding: 20px;
+                margin-top: 36px;
+                border-top: 1px solid var(--border);">
+        <p style="margin: 0; font-weight: 500; font-size: var(--fs-xs);">
             AFL Analytics Dashboard | Powered by FutureEdge Sport
         </p>
     </div>
     ''', unsafe_allow_html=True)
 
 
+def _cb_export_rgb(hex_colour: str):
+    """#rrggbb -> 0-1 float triple for the PDF/PPTX exporters."""
+    _h = str(hex_colour).lstrip("#")
+    return tuple(int(_h[_i:_i + 2], 16) / 255.0 for _i in (0, 2, 4))
+
+
+def skeleton_html(rows: int = 8, header: bool = True) -> str:
+    """Placeholder bars to render into an st.empty() while a page computes.
+
+    Streamlit streams element deltas as the script runs, so a placeholder
+    written before an expensive call is visible until that call returns.
+    Pair it with placeholder.empty() once the real content is ready. Fades
+    down the list so the eye is not drawn to the bottom of the page.
+    """
+    _h = ("<div class='fe-skel-wrap' role='status' aria-live='polite' "
+          "aria-label='Loading'>")
+    if header:
+        _h += "<div class='fe-skel' style='height:38px;'></div>"
+    for _i in range(max(0, rows)):
+        _op = round(max(0.22, 1.0 - _i * 0.09), 2)
+        _h += ("<div class='fe-skel' style='height:30px;opacity:"
+               + str(_op) + ";'></div>")
+    return _h + "</div>"
+
+
 def render_info_box(content: str, box_type: str = "info"):
     """Render consistent info/warning/success boxes."""
     colors = {
-        "info": ("rgba(100,149,237,0.1)", "#6495ED", "rgba(100,149,237,0.3)"),
-        "warning": ("rgba(255,165,0,0.1)", "#FFA500", "rgba(255,165,0,0.3)"),
-        "success": ("rgba(0,128,0,0.1)", "#008000", "rgba(0,128,0,0.3)"),
-        "error": ("rgba(255,0,0,0.1)", "#FF0000", "rgba(255,0,0,0.3)")
+        "info":    ("var(--surface-mid)", "var(--muted-light)", "var(--border-light)"),
+        "warning": ("rgba(240,162,75,0.12)",  "var(--warn)", "rgba(240,162,75,0.30)"),
+        "success": ("var(--pos-bg)",          "var(--pos)",  "rgba(63,185,122,0.30)"),
+        "error":   ("var(--neg-bg)",          "var(--neg)",  "rgba(239,107,107,0.30)")
     }
     bg, border, accent = colors.get(box_type, colors["info"])
     st.markdown(f'''
     <div style="background: {bg};
-                padding: 20px;
-                border-radius: 10px;
-                border-left: 4px solid {border};
-                margin-bottom: 20px;">
-        <p style="color: #DDDDDD; margin: 0; line-height: 1.6;">{content}</p>
+                padding: 14px 16px;
+                border-radius: var(--radius-sm);
+                border-left: 3px solid {border};
+                margin-bottom: 16px;">
+        <p style="color: var(--white-dim); margin: 0; line-height: 1.55;
+                  font-size: var(--fs-base);">{content}</p>
     </div>
     ''', unsafe_allow_html=True)
 
 
 def render_empty_state(message: str, suggestion: Optional[str] = None):
     """Render consistent empty state when no data is available."""
-    suggestion_html = f'<p style="color: rgba(255,255,255,0.6);">{suggestion}</p>' if suggestion else ''
+    suggestion_html = (
+        f'<p style="color: var(--muted); font-size: var(--fs-base); margin: 0;">'
+        f'{suggestion}</p>'
+    ) if suggestion else ''
     st.markdown(f'''
     <div style="text-align: center;
-                padding: 60px 20px;
-                background: rgba(255,255,255,0.02);
-                border-radius: 16px;
-                border: 2px dashed rgba(255,255,255,0.1);">
-        <div style="font-size: 48px; margin-bottom: 16px;">{_svg_inline('document', 20)}</div>
-        <h3 style="color: #FFFFFF; margin-bottom: 12px;">{message}</h3>
+                padding: 40px 20px;
+                background: var(--card-bg);
+                border-radius: var(--radius);
+                border: 1px dashed var(--border-light);">
+        <div style="margin-bottom: 12px; color: var(--muted);">{_svg_inline('document', 20)}</div>
+        <h3 style="color: var(--white); margin: 0 0 8px 0;
+                   font-size: var(--fs-md); font-weight: 600;">{message}</h3>
         {suggestion_html}
     </div>
     ''', unsafe_allow_html=True)
@@ -1400,6 +2043,418 @@ def load_afl_ladder_positions() -> pd.DataFrame:
     if df.empty:
         st.warning("Could not load ladder positions from any source.")
     return df
+
+
+# Squiggle is_final codes. A loss ends the season in every final EXCEPT the
+# qualifying final, where the loser drops through to a semi-final.
+_QUALIFYING_FINAL = 3
+
+
+@st.cache_data(show_spinner=False, ttl=CACHE_TTL)
+@st.cache_data(show_spinner=False, ttl=CACHE_TTL)
+def build_club_brief_models(season: int):
+    """Everything the Club Brief needs, from the same models the deep pages use.
+
+    Returns (readiness_df, ladder_df, age_pct_df, contracts_df). Deliberately
+    calls compute_premiership_readiness and compute_list_ladder rather than
+    re-deriving either: if the Club Brief and the deep page ever disagree, the
+    brief is worthless. The readiness half is computed across ALL positions --
+    the Team Age Breakdown page applies its own position filter first, so its
+    chart can legitimately differ when a filter is set there.
+    """
+    players = load_players(season)
+    if players is None or players.empty:
+        return None, None, None, None
+    for _c in ("Age", "Matches", "RatingPoints_Avg"):
+        if _c not in players.columns:
+            players[_c] = 0
+    players = players.copy()
+    players["Age"] = pd.to_numeric(players["Age"], errors="coerce")
+    players["Matches"] = pd.to_numeric(players["Matches"], errors="coerce").fillna(0)
+    players["RatingPoints_Avg"] = pd.to_numeric(players["RatingPoints_Avg"], errors="coerce").fillna(0)
+    _capped = players["Matches"].clip(upper=23)
+
+    # -- readiness -------------------------------------------------------
+    _r = players.copy()
+    _r["Total_Rating_Points"] = _r["RatingPoints_Avg"] * _capped
+    _r["Age_Band"] = _r["Age"].apply(map_age_to_band)
+    _age_contrib = _r.groupby(["Team", "Age_Band"])["Total_Rating_Points"].sum().reset_index()
+    _totals = (_r.groupby("Team")["Total_Rating_Points"].sum().reset_index()
+                 .rename(columns={"Total_Rating_Points": "Team_Total"}))
+    try:
+        readiness = compute_premiership_readiness(_age_contrib, _totals, AGE_BANDS)
+    except Exception:
+        readiness = None
+
+    # -- share of rating points by age band ------------------------------
+    age_pct = _age_contrib.merge(_totals, on="Team")
+    age_pct["Pct"] = (age_pct["Total_Rating_Points"] / age_pct["Team_Total"].replace(0, np.nan)) * 100.0
+    age_pct["Pct"] = age_pct["Pct"].fillna(0.0)
+
+    # -- positional depth ladder ----------------------------------------
+    _l = players.copy()
+    _l["Weighted_Rating"] = _l["RatingPoints_Avg"].fillna(0) * _capped
+    try:
+        ladder, _, _ = compute_list_ladder(_l, sorted(_l["Team"].dropna().unique()), False)
+    except Exception:
+        ladder = None
+
+    # -- contracts -------------------------------------------------------
+    try:
+        contracts = load_player_contracts_data()
+    except Exception:
+        contracts = None
+
+    return readiness, ladder, age_pct, contracts
+
+
+def compute_list_ladder(players_df: pd.DataFrame, teams: list,
+                        _ll_use_summary: bool) -> tuple:
+    """Positional depth ladder: tier points per position for every team.
+
+    Lifted verbatim out of the List Ladder page so the Club Brief can name a
+    club's strongest and weakest positions from the same model rather than a
+    second, drifting one. Expects players_df to already carry Weighted_Rating.
+
+    Mutates players_df in place (adds Depth_Position, Tier, Points) and
+    returns (ladder_df, players_df, all_ratings).
+    """
+    # Load Summary tab to get correct positions (especially Wings)
+    summary_df = load_player_summary()
+
+    # Create a position mapping from Summary tab
+    summary_positions = {}
+    if "Player" in summary_df.columns and "Position" in summary_df.columns:
+        for _, row in summary_df.iterrows():
+            player_name = row.get("Player", "")
+            position = row.get("Position", "")
+            if pd.notna(player_name) and pd.notna(position):
+                summary_positions[str(player_name).strip()] = str(position).strip()
+
+    # Load Wing players from AFL_Historical Wings sheet (65 wing players across all teams)
+    wing_players_by_lastname_team = {}
+    try:
+        wings_df = pd.read_excel("data/AFL_Historical_2012_2025.xlsx", sheet_name="Wings")
+        for _, row in wings_df.iterrows():
+            player_name = row.get("Player", "")
+            team = row.get("Team", "")
+            if pd.notna(player_name) and pd.notna(team):
+                # Extract last name for matching (handles full names like "Errol Gulden")
+                name_parts = str(player_name).strip().split()
+                if len(name_parts) >= 1:
+                    last_name = name_parts[-1].lower()
+                    team_str = str(team).strip().lower()
+                    key = (last_name, team_str)
+                    wing_players_by_lastname_team[key] = "Wing"
+    except Exception:
+        pass  # If Wings sheet not available, continue without it
+
+    # Map players to depth positions, using Traits for Wings, then Summary, then fallback
+    def get_depth_position(player_name, team_name, fallback_position):
+        player_key = str(player_name).strip() if pd.notna(player_name) else ""
+        team_key = str(team_name).strip().lower() if pd.notna(team_name) else ""
+
+        # First check if player is a Wing (by last name + team match from Traits)
+        if player_key:
+            name_parts = player_key.split()
+            if len(name_parts) >= 2:
+                last_name = name_parts[-1].lower()
+                if (last_name, team_key) in wing_players_by_lastname_team:
+                    return "Wing"
+
+        # Then check Summary tab positions
+        if player_key in summary_positions:
+            summary_pos = summary_positions[player_key]
+            return map_position_to_depth(summary_pos)
+
+        # Otherwise use the position from player data
+        return map_position_to_depth(fallback_position) if pd.notna(fallback_position) else "Midfielder"
+
+    players_df["Depth_Position"] = players_df.apply(
+        lambda row: get_depth_position(row.get("Player"), row.get("Team"), row.get("Position")), axis=1
+    )
+
+    # Assign tier per position based on percentile within position group
+    # Top 10% = Elite (3 pts), Top 10-30% = A-Grade (2 pts), Top 30-50% = B-Grade (1 pt)
+    players_df["Tier"] = ""
+    players_df["Points"] = 0.0
+
+    for position in DEPTH_POSITIONS:
+        pos_mask = (players_df["Depth_Position"] == position) & (players_df["Weighted_Rating"] > 0)
+        if not pos_mask.any():
+            continue
+
+        pos_ratings = players_df.loc[pos_mask, "Weighted_Rating"]
+
+        # Calculate percentile thresholds within this position
+        elite_threshold = pos_ratings.quantile(0.90)     # top 10%
+        a_grade_threshold = pos_ratings.quantile(0.70)   # top 30%
+        b_grade_threshold = pos_ratings.quantile(0.50)   # top 50%
+
+        # Assign tiers (check from highest to lowest to handle threshold ties)
+        elite_idx = pos_mask & (players_df["Weighted_Rating"] >= elite_threshold)
+        a_grade_idx = pos_mask & (players_df["Weighted_Rating"] >= a_grade_threshold) & ~elite_idx
+        b_grade_idx = pos_mask & (players_df["Weighted_Rating"] >= b_grade_threshold) & ~elite_idx & ~a_grade_idx
+
+        players_df.loc[elite_idx, "Tier"] = "Elite"
+        players_df.loc[elite_idx, "Points"] = 3
+        players_df.loc[a_grade_idx, "Tier"] = "A-Grade"
+        players_df.loc[a_grade_idx, "Points"] = 2
+        players_df.loc[b_grade_idx, "Tier"] = "B-Grade"
+        players_df.loc[b_grade_idx, "Points"] = 1
+
+    # Color coding: for aggregate modes include all rated players; for single-season only those with matches
+    if _ll_use_summary:
+        all_ratings = players_df["RatingPoints_Avg"].dropna()
+    else:
+        all_ratings = players_df.loc[players_df["Matches"] > 0, "RatingPoints_Avg"].dropna()
+
+    # Build ladder table
+    ladder_data = []
+
+    for team in teams:
+        team_players = players_df[players_df["Team"] == team]
+        team_row = {"Team": team}
+        total_points = 0
+
+        for position in DEPTH_POSITIONS:
+            pos_players = team_players[team_players["Depth_Position"] == position]
+            pos_total = pos_players["Points"].sum()
+            team_row[position] = pos_total
+            total_points += pos_total
+
+        team_row["Total Points"] = total_points
+        ladder_data.append(team_row)
+
+    # Create DataFrame
+    ladder_df = pd.DataFrame(ladder_data)
+
+    # Calculate rankings for each position
+    for position in DEPTH_POSITIONS:
+        ladder_df[f"{position}_Rank"] = ladder_df[position].rank(ascending=False, method='min').astype(int)
+
+    # Sort by total points
+    ladder_df = ladder_df.sort_values("Total Points", ascending=False).reset_index(drop=True)
+    ladder_df["Rank"] = range(1, len(ladder_df) + 1)
+    return ladder_df, players_df, all_ratings
+
+
+def compute_premiership_readiness(age_contributions: pd.DataFrame,
+                                  team_totals: pd.DataFrame,
+                                  AGE_BANDS: list) -> pd.DataFrame:
+    """Premiership-readiness position and stage for every team.
+
+    Lifted verbatim out of the Team Age Breakdown page so the Club Brief can
+    show the same numbers rather than a second, drifting implementation. The
+    constants here are calibrated (the X domain is a 2018-2025 backtest) --
+    do not retune them to make a particular season look right.
+
+    Returns one row per team: Team, Stage, X (0-100 readiness), sorted by X.
+    """
+    _band_under22 = next((b for b in AGE_BANDS if "under" in str(b).lower() or "<22" in str(b).lower()), AGE_BANDS[0])
+    _band_22_26 = next((b for b in AGE_BANDS if "22" in str(b) and ("26" in str(b) or "25" in str(b))), AGE_BANDS[1] if len(AGE_BANDS) > 1 else AGE_BANDS[0])
+    _band_26_30 = next(
+        (
+            b
+            for b in AGE_BANDS
+            if "26" in str(b)
+            and ("30" in str(b) or "29" in str(b))
+            and "+" not in str(b)
+        ),
+        AGE_BANDS[2] if len(AGE_BANDS) > 2 else AGE_BANDS[-1],
+    )
+    _band_30p = next(
+        (
+            b
+            for b in AGE_BANDS
+            if (
+                "+" in str(b)
+                or "over" in str(b).lower()
+                or "30+" in str(b).lower()
+                or str(b).strip().lower().startswith("30+")
+            )
+        ),
+        AGE_BANDS[-1],
+    )
+
+    _band_strength = age_contributions.pivot(index="Team", columns="Age_Band", values="Total_Rating_Points").fillna(0.0)
+    for _b in [_band_under22, _band_22_26, _band_26_30, _band_30p]:
+        if _b not in _band_strength.columns:
+            _band_strength[_b] = 0.0
+    _selected_bands = []
+    for _c in [_band_under22, _band_22_26, _band_26_30, _band_30p]:
+        if _c in _band_strength.columns and _c not in _selected_bands:
+            _selected_bands.append(_c)
+    _band_strength = _band_strength[_selected_bands]
+
+    def _band_series(_label: str) -> pd.Series:
+        _v = _band_strength[_label]
+        if isinstance(_v, pd.DataFrame):
+            _v = _v.iloc[:, 0]
+        return _v
+
+    def _minmax_norm(_s: pd.Series | pd.DataFrame) -> pd.Series:
+        if isinstance(_s, pd.DataFrame):
+            _s = _s.iloc[:, 0] if _s.shape[1] else pd.Series(dtype=float)
+        _s = pd.to_numeric(_s, errors="coerce").fillna(0.0)
+        _lo = float(_s.min()) if len(_s) else 0.0
+        _hi = float(_s.max()) if len(_s) else 0.0
+        if _hi <= _lo:
+            return pd.Series(0.5, index=_s.index)
+        return (_s - _lo) / (_hi - _lo)
+
+    def _robust_norm(_s: pd.Series | pd.DataFrame) -> pd.Series:
+        # Logistic-squashed z-score: outlier-robust, keeps [0,1] like min-max but
+        # a single dominant team no longer compresses everyone else.
+        if isinstance(_s, pd.DataFrame):
+            _s = _s.iloc[:, 0] if _s.shape[1] else pd.Series(dtype=float)
+        _s = pd.to_numeric(_s, errors="coerce").fillna(0.0)
+        _mu = float(_s.mean()) if len(_s) else 0.0
+        _sd = float(_s.std(ddof=0)) if len(_s) else 0.0
+        if _sd < 1e-9:
+            return pd.Series(0.5, index=_s.index)
+        return 1.0 / (1.0 + np.exp(-((_s - _mu) / _sd)))
+
+    _u22 = _robust_norm(_band_series(_band_under22))
+    _a22 = _robust_norm(_band_series(_band_22_26))
+    _a26 = _robust_norm(_band_series(_band_26_30))
+    _a30 = _robust_norm(_band_series(_band_30p))
+    _overall = _robust_norm(team_totals.set_index("Team")["Team_Total"]) if not team_totals.empty else pd.Series(0.5, index=_band_strength.index)
+
+    _continuum_scores = pd.DataFrame(index=_band_strength.index)
+    _continuum_scores["Rebuild"] = 0.95 * _u22 + 0.25 * (1 - _overall) - 0.70 * _a26 - 0.45 * _a30 - 0.25 * _a22
+    _continuum_scores["Developing"] = 1.00 * _u22 + 0.55 * _a22 - 0.45 * _a30 - 0.25 * _overall
+    _continuum_scores["Challenging"] = 0.90 * _a26 + 0.80 * _a22 + 0.25 * _u22 - 0.60 * _a30 - 0.15 * (_a22 - _a26).abs()
+    _continuum_scores["Contending"] = 1.00 * _a26 + 0.70 * _a30 + 0.65 * _a22 - 0.25 * _u22 + 0.20 * _overall
+    _continuum_scores["Cliff"] = 1.10 * _a30 + 0.60 * _a26 - 0.65 * _u22 - 0.45 * _a22 + 0.15 * _overall
+
+    _stage_order = ["Rebuild", "Developing", "Challenging", "Contending", "Cliff"]
+    _anchors = {"Rebuild": 8.0, "Developing": 28.0, "Challenging": 50.0, "Contending": 72.0, "Cliff": 92.0}
+
+    # Softmax temperature: <1 sharpens each team toward its dominant stage,
+    # spreading the mid-table instead of blurring everyone to the centre.
+    _softmax_temp = 0.5
+    _score_matrix = _continuum_scores[_stage_order] / _softmax_temp
+    _exp_scores = np.exp(_score_matrix.sub(_score_matrix.max(axis=1), axis=0))
+    _probs = _exp_scores.div(_exp_scores.sum(axis=1), axis=0)
+    _xpos = pd.Series(0.0, index=_probs.index)
+    for _st in _stage_order:
+        _xpos = _xpos + _probs[_st] * _anchors[_st]
+
+    # Fixed calibrated domain (2018-2025 backtest p2/p98 of raw softmax-X) mapped
+    # to [6,94]. Uses constants — NOT per-render min/max — so a team's position
+    # depends only on its own profile and never drifts week to week.
+    _X_DOMAIN_LO, _X_DOMAIN_HI = 40.7, 75.2
+    _xpos = (6.0 + (_xpos - _X_DOMAIN_LO) / (_X_DOMAIN_HI - _X_DOMAIN_LO) * 88.0).clip(6.0, 94.0)
+
+    # Stage label follows horizontal position (anchor-zone midpoints) so each
+    # badge's stage always matches the axis zone it sits in.
+    _stage_cuts = [(18.0, "Rebuild"), (39.0, "Developing"), (61.0, "Challenging"), (82.0, "Contending")]
+
+    def _stage_from_x(_xv: float) -> str:
+        for _thr, _name in _stage_cuts:
+            if float(_xv) < _thr:
+                return _name
+        return "Cliff"
+
+    _primary_stage = _xpos.apply(_stage_from_x)
+
+    _continuum_df = pd.DataFrame({
+        "Team": _continuum_scores.index,
+        "Stage": _primary_stage.values,
+        "X": _xpos.values,
+    }).sort_values("X").reset_index(drop=True)
+    return _continuum_df
+
+
+def load_finals_adjusted_positions(season: int) -> dict:
+    """Finishing positions that follow the finals series, not just the ladder.
+
+    The home-and-away ladder freezes once finals start, so a team knocked out
+    in week 1 keeps flattering itself at (say) 3rd all September. This walks
+    the finals results and re-ranks every team by how far they actually got:
+
+        premier → 1, runner-up → 2, preliminary-final losers → 3-4,
+        semi-final losers → 5-6, and so on down to the wildcard losers,
+        then the non-finalists in ladder order.
+
+    Teams still alive sit above every eliminated team, so positions shift
+    week by week as the series unfolds. Within any group the home-and-away
+    ladder breaks the tie, which is the AFL's own convention.
+
+    Returns {team: position}; falls back to plain ladder positions whenever
+    finals results aren't available yet.
+    """
+    ladder_df = load_afl_ladder_positions()
+    ha_pos: dict = {}
+    if not ladder_df.empty and {"Season", "Position", "Team"}.issubset(ladder_df.columns):
+        for _, r in ladder_df[ladder_df["Season"] == season].iterrows():
+            try:
+                ha_pos[normalize_team_name(str(r["Team"]))] = int(r["Position"])
+            except (ValueError, TypeError):
+                continue
+    if not ha_pos:
+        return {}
+
+    fixture_path = f"data/raw/fixture/fixture_{season}.csv"
+    if not os.path.exists(fixture_path):
+        return ha_pos
+    try:
+        fx = pd.read_csv(fixture_path)
+    except Exception:
+        return ha_pos
+    if not {"Round", "IsFinal", "Winner", "Status"}.issubset(fx.columns):
+        # Fixture predates the finals columns — nothing to adjust with.
+        return ha_pos
+
+    fx["IsFinal"] = pd.to_numeric(fx["IsFinal"], errors="coerce").fillna(0)
+    finals = fx[(fx["IsFinal"] > 0)].copy()
+    played = finals[
+        (finals["Status"] == "Complete") & (finals["Winner"].astype(str).str.strip() != "")
+    ]
+    if played.empty:
+        return ha_pos  # finals haven't started — ladder is still the truth
+
+    finals["Round"] = pd.to_numeric(finals["Round"], errors="coerce")
+    last_final_round = float(finals["Round"].max())
+
+    # Walk each completed final: the loser's season ends there, unless it was
+    # a qualifying final (they get another life in the semis).
+    eliminated_in: dict = {}
+    premier = runner_up = None
+    for _, g in played.sort_values("Round").iterrows():
+        home = normalize_team_name(str(g.get("HomeTeam", "")).strip())
+        away = normalize_team_name(str(g.get("AwayTeam", "")).strip())
+        winner = normalize_team_name(str(g.get("Winner", "")).strip())
+        if not home or not away or not winner:
+            continue
+        loser = away if winner == home else home
+        rnd = float(pd.to_numeric(g["Round"], errors="coerce"))
+        if int(g["IsFinal"]) == _QUALIFYING_FINAL:
+            continue  # qualifying-final loser lives on
+        eliminated_in[loser] = max(eliminated_in.get(loser, 0.0), rnd)
+        if rnd >= last_final_round:  # the grand final has been decided
+            premier, runner_up = winner, loser
+
+    def sort_key(team: str):
+        pos = ha_pos.get(team, 99)
+        if premier and team == premier:
+            return (0, 0.0, pos)
+        if runner_up and team == runner_up:
+            return (1, 0.0, pos)
+        out = eliminated_in.get(team)
+        if out is None:
+            # Still alive (or never played a final). Live teams outrank every
+            # eliminated side; non-finalists fall below them all.
+            played_a_final = team in set(
+                pd.concat([finals["HomeTeam"], finals["AwayTeam"]])
+                .dropna().astype(str).map(lambda t: normalize_team_name(t.strip()))
+            )
+            return (2, 0.0, pos) if played_a_final else (4, 0.0, pos)
+        return (3, -out, pos)  # deeper exit (higher round) ranks better
+
+    ordered = sorted(ha_pos.keys(), key=sort_key)
+    return {team: i + 1 for i, team in enumerate(ordered)}
 
 
 def get_ordinal_suffix(n: int) -> str:
@@ -3216,6 +4271,84 @@ def display_player_photo(player_name: str, container, size: int = 160, use_conta
 
 
 # ---------------- RATING COLOUR HELPERS ----------------
+# 5-tier scale — SINGLE SOURCE OF TRUTH for every rank/rating pill in the app.
+# Each (background, ink) pair clears WCAG AA (4.5:1) for the small bold text
+# used in .ct-pill:
+#     Elite 5.14:1 · Good 14.82:1 · Average 14.97:1 · Below 9.56:1 · Poor 4.86:1
+# These five pairs used to be copy-pasted across five separate functions, and
+# two of the copies were unreadable: white ink on #FFA500 (1.97:1) and on
+# #C84055 (4.00:1). Poor now reuses #C84055 — the same red as the Rebuild stage
+# pill — rather than introducing another red to the palette.
+#
+# Thresholds are deliberately NOT part of this table. Callers band by percentile
+# (0-1), by ladder position (1-18), or by percentile-out-of-100, so each keeps
+# its own cut-points and only the colours are shared.
+TIER_ELITE   = ("#008000", "white")
+TIER_GOOD    = ("#90EE90", "black")
+TIER_AVERAGE = ("#FFD700", "black")
+TIER_BELOW   = ("#FFA500", "#111111")
+TIER_POOR    = ("#C84055", "white")
+
+
+_TIER_INK = {
+    "#008000": "white",    # Elite
+    "#90EE90": "black",    # Good
+    "#FFD700": "black",    # Average
+    "#FFA500": "#111111",  # Below Average — NOT white (white here is 1.97:1)
+    "#C84055": "white",    # Poor
+}
+
+
+def tier_ink(bg: str) -> str:
+    """Readable ink for a tier background colour.
+
+    Several call sites only carry the background and derive the text colour
+    themselves; they used to test `bg in ("#90EE90", "#FFD700")` and fall back
+    to white, which silently produced white-on-orange at 1.97:1. Unknown
+    colours fall back to a luminance test rather than assuming white.
+    """
+    ink = _TIER_INK.get(str(bg).strip().upper())
+    if ink:
+        return ink
+    try:
+        h = str(bg).strip().lstrip("#")
+        if len(h) == 3:
+            h = "".join(c * 2 for c in h)
+        r, g, b = (int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+        f = lambda v: v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+        return "#111111" if (0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)) > 0.35 else "white"
+    except Exception:
+        return "white"
+
+
+def tier_for_percentile(pct: float) -> tuple[str, str]:
+    """(bg, ink) for a 0-1 percentile on the standard equal-20% bands."""
+    if pct >= 0.80:
+        return TIER_ELITE
+    if pct >= 0.60:
+        return TIER_GOOD
+    if pct >= 0.40:
+        return TIER_AVERAGE
+    if pct >= 0.20:
+        return TIER_BELOW
+    return TIER_POOR
+
+
+def tier_for_rank(rank: int, total: int = 18) -> tuple[str, str]:
+    """(bg, ink) for a 1-based rank. Cut-points are the long-standing 18-team
+    bands (1-4 / 5-7 / 8-11 / 12-15 / 16-18); `total` is accepted for call-site
+    compatibility and intentionally does not rescale them."""
+    if rank <= 4:
+        return TIER_ELITE
+    if rank <= 7:
+        return TIER_GOOD
+    if rank <= 11:
+        return TIER_AVERAGE
+    if rank <= 15:
+        return TIER_BELOW
+    return TIER_POOR
+
+
 def rating_colour_for_value(v: float, values: pd.Series) -> tuple[str, str]:
     """Return colour based on percentile - 5 tier system.
     
@@ -3231,16 +4364,7 @@ def rating_colour_for_value(v: float, values: pd.Series) -> tuple[str, str]:
         return "#333333", "white"
 
     perc = (vals <= v).mean()
-    if perc >= 0.80:
-        return "#008000", "white"   # Elite - Dark Green
-    elif perc >= 0.60:
-        return "#90EE90", "black"   # Good - Light Green
-    elif perc >= 0.40:
-        return "#FFD700", "black"   # Average - Gold
-    elif perc >= 0.20:
-        return "#FFA500", "white"   # Below Average - Orange
-    else:
-        return "#FF0000", "white"   # Poor - Red
+    return tier_for_percentile(perc)
 
 
 # ---------------- PLAYER TRAITS HISTORY TABLE HELPERS ----------------
@@ -3462,7 +4586,7 @@ def get_ladder_position(team_name: str, season: int) -> tuple[str, int | None, s
         elif pos_int <= 15:
             color = "#FFA500"   # Below Average - Orange
         else:
-            color = "#FF0000"   # Poor - Red
+            color = "#C84055"   # Poor - Red
         return get_ordinal_suffix(pos_int), pos_int, color
     except (ValueError, TypeError):
         return str(position), None, "#888888"
@@ -3513,7 +4637,7 @@ def get_ladder_percentage(team_name: str, season: int) -> tuple[str, int | None,
         elif pct_rank <= 15:
             color = "#FFA500"   # Below Average - Orange
         else:
-            color = "#FF0000"   # Poor - Red
+            color = "#C84055"   # Poor - Red
     else:
         color = "#888888"
 
@@ -3592,17 +4716,7 @@ def get_rating_color_team_context(rating_value, df_team, rating_col):
             return "#333333", "white"
 
         percentile = (ratings <= rating_value).mean()
-
-        if percentile >= 0.80:
-            return "#008000", "white"   # Elite - Dark Green
-        elif percentile >= 0.60:
-            return "#90EE90", "black"   # Good - Light Green
-        elif percentile >= 0.40:
-            return "#FFD700", "black"   # Average - Gold
-        elif percentile >= 0.20:
-            return "#FFA500", "white"   # Below Average - Orange
-        else:
-            return "#FF0000", "white"   # Poor - Red
+        return tier_for_percentile(percentile)
     except Exception:
         return "#333333", "white"
 
@@ -3694,7 +4808,7 @@ def build_depth_chart_html(df_team: pd.DataFrame, all_teams_df: pd.DataFrame = N
                 line2_parts.append(f"{height}cm")
         
         if line2_parts:
-            left_parts.append(f"<div style='font-size:0.9em;color:#666;font-weight:600;'>{', '.join(line2_parts)}</div>")
+            left_parts.append(f"<div style='font-size:0.9em;color:var(--muted);font-weight:600;'>{', '.join(line2_parts)}</div>")
         
         left_html = "".join(left_parts)
         
@@ -3938,7 +5052,7 @@ def build_depth_chart_html(df_team: pd.DataFrame, all_teams_df: pd.DataFrame = N
         elif rank <= 15:
             return "#FFA500"   # Below Average - Orange
         else:
-            return "#FF0000"   # Poor - Red
+            return "#C84055"   # Poor - Red
 
     # build HTML table with rankings - PROFESSIONAL BROADCAST STYLE
     html = []
@@ -3956,7 +5070,7 @@ def build_depth_chart_html(df_team: pd.DataFrame, all_teams_df: pd.DataFrame = N
             ordinal = get_ordinal(rank)
             color = get_ranking_color(rank, total)
             # Use black text on light backgrounds (Light Green and Gold)
-            text_color = "black" if color in ("#90EE90", "#FFD700") else "white"
+            text_color = tier_ink(color)
             ranking_html = f"<div style='margin-top:10px;'><span style='display:inline-block;background-color:{color};color:{text_color};padding:10px 20px;border-radius:10px;font-weight:900;font-size:1.3em;box-shadow:0 4px 12px rgba(0,0,0,0.3);border:2px solid rgba(255,255,255,0.2);'>{ordinal}</span></div>"
         
         html.append(f"<th style='background:linear-gradient(135deg,#7CB342 0%,#9CCC65 100%);color:#1a1a1a;padding:16px 12px;border-right:2px solid #5a8f2f;text-align:center;vertical-align:top;font-weight:900;font-size:1.05em;letter-spacing:0.05em;text-transform:uppercase;text-shadow:1px 1px 2px rgba(255,255,255,0.3);'><div>{band}</div>{ranking_html}</th>")
@@ -3973,7 +5087,7 @@ def build_depth_chart_html(df_team: pd.DataFrame, all_teams_df: pd.DataFrame = N
             ordinal = get_ordinal(rank)
             color = get_ranking_color(rank, total)
             # Use black text on light backgrounds (Light Green and Gold)
-            text_color = "black" if color in ("#90EE90", "#FFD700") else "white"
+            text_color = tier_ink(color)
             pos_cell_html += f"<div style='margin-top:10px;'><span style='display:inline-block;background-color:{color};color:{text_color};padding:10px 20px;border-radius:10px;font-weight:900;font-size:1.3em;box-shadow:0 4px 12px rgba(0,0,0,0.3);border:2px solid rgba(255,255,255,0.2);'>{ordinal}</span></div>"
         
         html.append(f"<td style='background:{bg};color:{fg};padding:16px 12px;border-right:2px solid #444;border-top:2px solid #444;font-weight:900;vertical-align:top;text-align:center;'>{pos_cell_html}</td>")
@@ -4171,29 +5285,13 @@ def predict_player_trajectory(
 # Define page groups for organized navigation (AMS categories)
 PAGE_GROUPS = {
     "Home": ["Home"],
+    "Club Brief": ["Club Brief"],
     "List Management & Recruiting": ["Club List", "Depth Chart", "Team Age Breakdown", "List Ladder", "Team List Summary", "List Breakdown - Traits", "Contract Status", "Watch List"],
     "Team Performance": ["Overview", "Team Breakdown", "Team Compare", "Game Trends", "Game Predictor", "Game Model Scorecard", "Best 23", "Team Selection Ratings", "Ladder"],
     "Individual Performance": ["Player Profile", "IDP", "Custom Player Comparison", "Player Rating Matrix"],
 }
 
 # AMS category metadata for Home page
-AMS_CATEGORIES = {
-    "List Management & Recruiting": {
-        "icon": _svg_inline("list", 28),
-        "description": "Squad composition, depth analysis & recruiting tools",
-        "colour": "#1B5E20",
-    },
-    "Team Performance": {
-        "icon": _svg_inline("chart_bar", 28),
-        "description": "Team analytics, game models & tactical insights",
-        "colour": "#0D47A1",
-    },
-    "Individual Performance": {
-        "icon": _svg_inline("person", 28),
-        "description": "Player profiles, traits analysis & comparisons",
-        "colour": "#4A148C",
-    },
-}
 
 # Flat list of all pages for compatibility
 PAGES = []
@@ -4205,8 +5303,6 @@ if "selected_page" not in st.session_state:
     st.session_state.selected_page = "Home"
 if "page_override" not in st.session_state:
     st.session_state.page_override = False
-if "home_category" not in st.session_state:
-    st.session_state.home_category = None
 
 def render_grouped_navigation():
     """Render grouped sidebar navigation with refined monochrome styling."""
@@ -4214,6 +5310,11 @@ def render_grouped_navigation():
     
     # ── Monochrome accent per section ──
     SECTION_STYLES = {
+        "Club Brief": {
+            "accent": "#e8b931",       # the one accent: this is the page to open first
+            "bg":     "rgba(232,185,49,0.06)",
+            "icon":   "list",
+        },
         "List Management & Recruiting": {
             "accent": "#9E9E9E",        # warm grey
             "bg":     "rgba(158,158,158,0.06)",
@@ -4239,15 +5340,15 @@ def render_grouped_navigation():
         position: fixed;
         top: 0;
         left: 0;
-        width: 300px;
+        width: 248px;
         z-index: 9999;
         background: rgb(14, 17, 23);
-        padding: 70px 15px 15px 15px;
+        padding: 18px 14px 10px 14px;
         box-shadow: 0 4px 6px rgba(0, 0, 0, 0.3);
     }
     .fixed-logo-container img {
         width: 100%;
-        max-width: 250px;
+        max-width: 142px;
         display: block;
         margin: 0 auto;
     }
@@ -4258,20 +5359,25 @@ def render_grouped_navigation():
     }
     /* Pad sidebar content below fixed logo */
     [data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
-        padding-top: 260px !important;
+        padding-top: 132px !important;
     }
     [data-testid="stSidebar"] > div:first-child {
         overflow-y: auto;
         padding-top: 0;
     }
 
+    [data-testid="stSidebar"],
+    [data-testid="stSidebar"] > div:first-child {
+        width: 248px !important;
+        min-width: 248px !important;
+    }
     /* ── Section header ── */
     .nav-section-hdr {
         display: flex;
         align-items: center;
         gap: 8px;
-        padding: 10px 10px 4px 10px;
-        margin: 14px 0 4px 0;
+        padding: 9px 9px 3px 9px;
+        margin: 10px 0 2px 0;
         font-size: 0.7em;
         font-weight: 800;
         letter-spacing: 0.12em;
@@ -4287,7 +5393,7 @@ def render_grouped_navigation():
         color: rgba(255,255,255,0.55) !important;
         font-size: 0.85em !important;
         font-weight: 500 !important;
-        padding: 5px 10px !important;
+        padding: 4px 9px !important;
         justify-content: flex-start !important;
         text-align: left !important;
         border-radius: 6px !important;
@@ -4300,7 +5406,7 @@ def render_grouped_navigation():
     [data-testid="stSidebar"] button[kind="secondary"] div,
     [data-testid="stSidebar"] button[kind="secondary"] span {
         text-align: left !important;
-        width: 100% !important;
+        width: auto !important;
     }
     [data-testid="stSidebar"] button[kind="secondary"]:hover {
         background: rgba(255,255,255,0.06) !important;
@@ -4325,7 +5431,7 @@ def render_grouped_navigation():
     [data-testid="stSidebar"] button[kind="primary"] div,
     [data-testid="stSidebar"] button[kind="primary"] span {
         text-align: left !important;
-        width: 100% !important;
+        width: auto !important;
     }
 
     /* ── Search input ── */
@@ -4364,6 +5470,11 @@ def render_grouped_navigation():
             <hr>
         </div>
         """, unsafe_allow_html=True)
+
+    # Per-page nav icons. Generated rather than hand-written: one rule per
+    # page, keyed off Streamlit's st-key-nav_<page> class.
+    st.markdown("<style>" + build_sidebar_nav_css() + "</style>",
+                unsafe_allow_html=True)
 
     new_page = selected
     
@@ -4449,7 +5560,7 @@ def render_grouped_navigation():
     # ── Home button ──
     home_selected = selected == "Home"
     if st.sidebar.button(
-        f"{'◆' if home_selected else '◇'}  Home",
+        "Home",
         key="nav_Home",
         use_container_width=True,
         type="primary" if home_selected else "secondary",
@@ -4499,6 +5610,10 @@ else:
     page = render_grouped_navigation()
     # Update session state with the current page selection
     st.session_state.selected_page = page
+
+# Cmd/Ctrl+K palette. Mounted once per run, after navigation has resolved so
+# the sidebar buttons it drives are already in the DOM.
+render_command_palette()
 
 # ================= SIDEBAR ENHANCEMENTS =================
 
@@ -4614,478 +5729,272 @@ st.markdown(
 # ================= HOME =================
 
 if page == "Home":
-    # Reduce top padding on home page
-    st.markdown("<style>.block-container { padding-top: 1rem !important; }</style>", unsafe_allow_html=True)
+    st.markdown("<style>.block-container { padding-top: 1rem !important; }</style>",
+                unsafe_allow_html=True)
 
-    # ----- Resolve team branding colours -----
-    _branded_team = st.session_state.get("default_team", None)
-    _palette = TEAM_COLOUR_PALETTES.get(_branded_team, {}) if _branded_team else {}
-    _pri = _palette.get("primary", "#FFFFFF")
-    _sec = _palette.get("secondary", "#FFFFFF")
-    _ter = _palette.get("tertiary", "#888888")
-    _has_brand = bool(_branded_team and _palette)
+    # ── masthead ────────────────────────────────────────────────────────
+    # Data freshness, inline. It used to be position:fixed in the top-right,
+    # where it sat on top of the page heading.
+    _hm_base = Path(__file__).resolve().parent
+    _hm_files = [
+        ("Player ratings", _hm_base / "data" / "raw" / "player" / f"player_stats_{CURRENT_SEASON}.csv"),
+        ("Match ratings", _hm_base / "data" / "raw" / "player" / f"match_ratings_{CURRENT_SEASON}.csv"),
+        ("Brownlow", _hm_base / "data" / "raw" / "player" / f"brownlow_predictions_{CURRENT_SEASON}.csv"),
+    ]
+    _hm_fresh, _hm_newest = [], None
+    for _lbl, _fp in _hm_files:
+        if _fp.exists():
+            _mt = _dt.datetime.fromtimestamp(os.path.getmtime(_fp))
+            _hm_newest = _mt if _hm_newest is None or _mt > _hm_newest else _hm_newest
+            _hm_fresh.append(_lbl + " " + _mt.strftime("%d %b %H:%M"))
 
-    # ----- Team watermark logo (subtle background) -----
-    _watermark_b64 = ""
-    if _has_brand:
-        _team_code = TEAM_CODE_MAP.get(_branded_team, _branded_team.lower().replace(" ", ""))
-        _wm_path = f"{LOGO_FOLDER}/{_team_code}.png"
-        if os.path.exists(_wm_path):
-            import base64 as _b64
-            with open(_wm_path, "rb") as _wf:
-                _watermark_b64 = _b64.b64encode(_wf.read()).decode()
-
-    # ----- Inject dynamic team-branded CSS -----
-    _watermark_css = ""
-    if _watermark_b64:
-        _watermark_css = f"""
-        .block-container {{
-            position: relative;
-        }}
-        .block-container::before {{
-            content: '';
-            position: fixed;
-            top: 50%;
-            left: 55%;
-            transform: translate(-50%, -50%);
-            width: 520px;
-            height: 520px;
-            background-image: url('data:image/png;base64,{_watermark_b64}');
-            background-size: contain;
-            background-repeat: no-repeat;
-            background-position: center;
-            opacity: 0.035;
-            pointer-events: none;
-            z-index: 0;
-        }}
-        """
-
-    _brand_border = "1px solid rgba(255,255,255,0.12)"
-    _brand_glow = "none"
-    _accent_gradient = "linear-gradient(90deg, transparent, rgba(255,255,255,0.15), transparent)"
-
-    st.markdown(f"""
-    <style>
-    {_watermark_css}
-    .ams-card {{
-        border: {_brand_border};
-        border-radius: 14px;
-        padding: 28px 20px 18px 20px;
-        text-align: center;
-        cursor: pointer;
-        transition: all 0.25s ease;
-        height: 100%;
-        min-height: 160px;
-        display: flex;
-        flex-direction: column;
-        justify-content: center;
-        align-items: center;
-        box-shadow: {_brand_glow};
-    }}
-    .ams-card:hover {{
-        transform: translateY(-4px);
-        box-shadow: 0 8px 24px rgba(0,0,0,0.35);
-        border-color: rgba(255,255,255,0.3);
-    }}
-    .ams-card-active {{
-        border: 2px solid rgba(255,255,255,0.6) !important;
-        box-shadow: 0 4px 20px rgba(255,255,255,0.12);
-    }}
-    .ams-card .ams-icon {{
-        font-size: 2.4em;
-        margin-bottom: 10px;
-    }}
-    .ams-card .ams-title {{
-        font-size: 1.05em;
-        font-weight: 700;
-        color: #FFFFFF;
-        margin-bottom: 6px;
-    }}
-    .ams-card .ams-desc {{
-        font-size: 0.78em;
-        color: rgba(255,255,255,0.55);
-        line-height: 1.3;
-    }}
-    /* Category card container - button follows card visually */
-    .ams-cat-select {{
-        margin-top: -6px;
-    }}
-    .ams-cat-select [data-testid="stButton"] > button {{
-        background: transparent !important;
-        border: none !important;
-        border-top: 1px solid rgba(255,255,255,0.08) !important;
-        border-radius: 0 0 14px 14px !important;
-        padding: 8px 12px !important;
-        min-height: 36px !important;
-        height: 36px !important;
-        color: rgba(255,255,255,0.45) !important;
-        font-size: 0.72em !important;
-        font-weight: 500 !important;
-        letter-spacing: 0.06em !important;
-        text-transform: uppercase !important;
-        transition: all 0.2s ease !important;
-    }}
-    .ams-cat-select [data-testid="stButton"] > button:hover {{
-        color: rgba(255,255,255,0.85) !important;
-        background: rgba(255,255,255,0.04) !important;
-    }}
-    .ams-cat-select [data-testid="stButton"] > button:focus {{
-        box-shadow: none !important;
-    }}
-    .ams-dash-card {{
-        border: 1px solid rgba(255,255,255,0.10);
-        border-radius: 12px;
-        padding: 18px 18px 14px 18px;
-        text-align: left;
-        transition: all 0.22s ease;
-        margin-bottom: 2px;
-        display: flex;
-        align-items: center;
-        gap: 14px;
-        background: linear-gradient(135deg, rgba(255,255,255,0.02), rgba(255,255,255,0.00));
-    }}
-    .ams-dash-card:hover {{
-        background: rgba(255,255,255,0.04);
-        border-color: rgba(255,255,255,0.25);
-        transform: translateX(3px);
-    }}
-    .ams-dash-icon {{
-        width: 42px;
-        height: 42px;
-        border-radius: 10px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        font-size: 1.3em;
-        flex-shrink: 0;
-    }}
-    .ams-dash-info .ams-dash-title {{
-        font-weight: 700;
-        font-size: 0.92em;
-        color: #FFFFFF;
-        margin-bottom: 2px;
-    }}
-    .ams-dash-info .ams-dash-desc {{
-        font-size: 0.74em;
-        color: rgba(255,255,255,0.42);
-        line-height: 1.2;
-    }}
-    .ams-section-divider {{
-        height: 1px;
-        background: {_accent_gradient};
-        margin: 22px 0;
-    }}
-    .ams-team-banner {{
-        text-align: center;
-        padding: 6px 0 0 0;
-    }}
-    .ams-team-banner .team-name {{
-        font-weight: 800;
-        font-size: 1.15em;
-        letter-spacing: 0.04em;
-    }}
-    </style>
-    """, unsafe_allow_html=True)
-
-    # ----- Logo -----
-    logo_path = "team_logos/Logo Transparent.png"
-
-    if os.path.exists(logo_path):
-        import base64
-        with open(logo_path, "rb") as f:
-            logo_b64 = base64.b64encode(f.read()).decode()
-        st.markdown(f"""
-            <div style='display: flex; justify-content: center; margin-bottom: 0px;'>
-                <img src='data:image/png;base64,{logo_b64}' style='width: 280px; filter: drop-shadow(0 0 20px rgba(255,255,255,0.4)) drop-shadow(0 4px 12px rgba(0,0,0,0.5));'>
-            </div>
-        """, unsafe_allow_html=True)
-    else:
-        st.markdown(
-            f"<div style='text-align: center; color: #999;'>{_svg_inline('stadium', 80)}</div>",
-            unsafe_allow_html=True
-        )
-
-    # ----- Title -----
-    _title_colour = "#FFFFFF"
     st.markdown(
-        f"""
-        <h1 style='text-align: center; font-size: 2.2em; margin-top: 5px; margin-bottom: 0px; letter-spacing: 0.02em; color: {_title_colour};'>
-            Athlete Management System
-        </h1>
-        <p style='text-align: center; color: rgba(255,255,255,0.45); font-size: 0.95em; margin-top: 2px; margin-bottom: 20px;'>
-            FutureEdge Performance
-        </p>
-        """,
-        unsafe_allow_html=True
+        "<div style='display:flex;align-items:center;justify-content:space-between;"
+        "gap:18px;padding:0 2px 14px;border-bottom:1px solid var(--border);margin-bottom:18px;'>"
+        "<div style='display:flex;align-items:center;gap:14px;'>"
+        + "<div><div style='color:var(--white);font-size:var(--fs-lg);font-weight:600;"
+          "line-height:1.1;'>AFL Analytics</div>"
+          "<div style='color:var(--muted);font-size:var(--fs-xs);'>FutureEdge Sport</div></div>"
+          "</div>"
+          "<div style='text-align:right;'>"
+          "<div style='color:var(--accent);font-size:var(--fs-sm);font-weight:600;"
+          "letter-spacing:0.04em;'>" + str(CURRENT_SEASON) + " SEASON</div>"
+          "<div style='color:var(--muted);font-size:var(--fs-xs);' title='"
+        + html_lib.escape(" \u00b7 ".join(_hm_fresh)) + "'>"
+        + ("Data current to " + _hm_newest.strftime("%d %b %Y %H:%M") if _hm_newest
+           else "No data files found") + "</div></div></div>",
+        unsafe_allow_html=True,
     )
 
-    # ...existing code...
+    # ── models (same ones the deep pages use) ───────────────────────────
+    _hm_skel = st.empty()
+    _hm_skel.markdown(skeleton_html(7), unsafe_allow_html=True)
+    _hm_ready, _hm_ladder, _hm_agepct, _hm_contracts = build_club_brief_models(CURRENT_SEASON)
+    _hm_skel.empty()
 
-    # ── Last Updated (top right) ──
-    _base = Path(__file__).resolve().parent
-    _data_files = [
-        ("Player Ratings", _base / "data" / "raw" / "player" / f"player_stats_{CURRENT_SEASON}.csv"),
-        ("Match Ratings", _base / "data" / "raw" / "player" / f"match_ratings_{CURRENT_SEASON}.csv"),
-        ("Brownlow Predictions", _base / "data" / "raw" / "player" / f"brownlow_predictions_{CURRENT_SEASON}.csv"),
-    ]
-    _update_parts = []
-    for _lbl, _fp in _data_files:
-        if _fp.exists():
-            from datetime import datetime as _dt
-            _mtime = _dt.fromtimestamp(os.path.getmtime(_fp))
-            _update_parts.append(f"<span style='white-space:nowrap;'><b>{_lbl}:</b> {_mtime.strftime('%d %b %Y %H:%M')}</span>")
-    if _update_parts:
-        st.markdown(
-            """
-            <div style='position:fixed;top:18px;right:32px;z-index:9999;background:rgba(30,30,40,0.92);padding:7px 18px 7px 16px;border-radius:16px 0 16px 16px;box-shadow:0 2px 12px rgba(0,0,0,0.18);font-size:13px;color:#fff;opacity:0.96;'>
-                Last data update<br>""" +
-            "<br>".join(_update_parts) +
-            "</div>" , unsafe_allow_html=True)
-    # ----- Team Selector -----
-    all_teams = [
-        "Adelaide", "Brisbane", "Carlton", "Collingwood", "Essendon",
-        "Fremantle", "Geelong", "Gold Coast", "GWS Giants",
-        "Hawthorn", "Melbourne", "North Melbourne", "Port Adelaide",
-        "Richmond", "St Kilda", "Sydney", "West Coast", "Western Bulldogs"
-    ]
+    if _hm_ready is None or _hm_ladder is None:
+        render_info_box(
+            "No data available for " + str(CURRENT_SEASON) + " yet.", "warning")
+        st.stop()
 
-    # Determine current default_team index
-    current_default = st.session_state.get("default_team", None)
-    team_options = ["Select a team..."] + all_teams
-    default_idx = 0
-    if current_default and current_default in all_teams:
-        default_idx = all_teams.index(current_default) + 1
+    _hm_teams = sorted(_hm_ladder["Team"].dropna().astype(str).unique())
 
-    col_pad_l, col_sel, col_pad_r = st.columns([1, 2, 1])
-    with col_sel:
-        selected_team = st.selectbox(
-            "Select Your Team",
-            options=team_options,
-            index=default_idx,
-            key="home_team_selector",
-            label_visibility="collapsed",
-            placeholder="Select a team...",
-        )
-        if selected_team and selected_team != "Select a team...":
-            st.session_state.default_team = selected_team
+    # finishing position, finals-adjusted where the season reached them
+    _hm_fin = {}
+    try:
+        for _t, _p in (load_finals_adjusted_positions(CURRENT_SEASON) or {}).items():
+            _hm_fin[normalize_team_name(str(_t))] = int(_p)
+    except Exception:
+        pass
+    if not _hm_fin:
+        try:
+            _hm_ld = load_afl_ladder_positions()
+            if not _hm_ld.empty and {"Season", "Position", "Team"}.issubset(_hm_ld.columns):
+                for _, _r in _hm_ld[_hm_ld["Season"] == CURRENT_SEASON].iterrows():
+                    _hm_fin[normalize_team_name(str(_r["Team"]))] = int(_r["Position"])
+        except Exception:
+            pass
 
-    # Show selected team name with branded accent line (logo is the watermark)
-    if st.session_state.get("default_team"):
-        team = st.session_state.default_team
-        st.markdown(
-            f"""<div class='ams-team-banner'>
-                <div class='team-name' style='color: #FFFFFF;'>{team}</div>
-                <div style='height: 3px; margin: 6px auto 0 auto; width: 60px; border-radius: 2px;
-                     background: linear-gradient(90deg, rgba(255,255,255,0.6), rgba(255,255,255,0.2));'></div>
-            </div>""",
-            unsafe_allow_html=True,
-        )
+    _hm_stage_col = {
+        "Rebuild": ("#c84055", "#FFFFFF"), "Developing": ("#f08a24", "#101216"),
+        "Challenging": ("#f2c94c", "#101216"), "Contending": ("#2fbf71", "#101216"),
+        "Cliff": ("#4f5d75", "#FFFFFF"),
+    }
 
-    st.markdown("<div class='ams-section-divider'></div>", unsafe_allow_html=True)
+    def _hm_logo(team, px=22):
+        try:
+            _p = get_team_logo_path(team)
+            if _p and os.path.exists(_p):
+                with open(_p, "rb") as _f:
+                    _b = base64.b64encode(_f.read()).decode()
+                return ("<img src='data:image/png;base64," + _b + "' style='width:"
+                        + str(px) + "px;height:" + str(px) + "px;object-fit:contain;"
+                        "vertical-align:middle;'/>")
+        except Exception:
+            pass
+        return ""
 
-    # ----- AMS Category Buttons -----
-    cat_names = list(AMS_CATEGORIES.keys())
-    cat_cols = st.columns(3, gap="medium")
+    # ── your club ───────────────────────────────────────────────────────
+    _hm_c1, _hm_c2 = st.columns([1, 3])
+    with _hm_c1:
+        _hm_pref = st.session_state.get("default_team")
+        _hm_idx = _hm_teams.index(_hm_pref) if _hm_pref in _hm_teams else 0
+        _hm_team = st.selectbox("Your club", _hm_teams, index=_hm_idx, key="home_club")
+        if _hm_team:
+            st.session_state.default_team = _hm_team
 
-    for idx, cat_name in enumerate(cat_names):
-        meta = AMS_CATEGORIES[cat_name]
-        with cat_cols[idx]:
-            is_active = st.session_state.home_category == cat_name
-            active_cls = " ams-card-active" if is_active else ""
-            cat_bg = meta["colour"]
-            card_gradient = f"linear-gradient(135deg, {cat_bg}44, {cat_bg}22)"
-            border_extra = ""
-            # Visual card + select button below
-            st.markdown(f"""
-                <div class='ams-card{active_cls}' style='background: {card_gradient}; {border_extra}'>
-                    <div class='ams-icon'>{meta["icon"]}</div>
-                    <div class='ams-title'>{cat_name}</div>
-                    <div class='ams-desc'>{meta["description"]}</div>
-                </div>
-            """, unsafe_allow_html=True)
-            st.markdown("<div class='ams-cat-select'>", unsafe_allow_html=True)
-            if st.button(f"Select ›", key=f"ams_cat_{idx}", use_container_width=True):
-                if st.session_state.home_category == cat_name:
-                    st.session_state.home_category = None
-                else:
-                    st.session_state.home_category = cat_name
+    _hm_rr = _hm_ready[_hm_ready["Team"] == _hm_team]
+    _hm_stage = str(_hm_rr["Stage"].iloc[0]) if not _hm_rr.empty else "Unknown"
+    _hm_x = float(_hm_rr["X"].iloc[0]) if not _hm_rr.empty else float("nan")
+    _hm_lr = _hm_ladder[_hm_ladder["Team"] == _hm_team]
+    _hm_rank = int(_hm_lr["Rank"].iloc[0]) if not _hm_lr.empty else None
+    _hm_myfin = _hm_fin.get(normalize_team_name(_hm_team))
+    _hm_sbg, _hm_sink = _hm_stage_col.get(_hm_stage, ("#4f5d75", "#FFFFFF"))
+
+    _hm_off = None
+    try:
+        if _hm_contracts is not None and not _hm_contracts.empty:
+            _cc = _hm_contracts.copy()
+            _cc["_n"] = _cc["Team"].astype(str).apply(normalize_team_name)
+            _mine = _cc[_cc["_n"] == normalize_team_name(_hm_team)]
+            _yrs = sorted({int(_y) for _y in _mine["Expiry Year"].dropna()
+                           if int(_y) >= CURRENT_SEASON})
+            if _yrs:
+                _hm_off = (int(_yrs[0]), int((_mine["Expiry Year"] == _yrs[0]).sum()))
+    except Exception:
+        _hm_off = None
+
+    def _hm_stat(label, value, accent=None):
+        return ("<div style='flex:1 1 0;min-width:0;'>"
+                "<div style='color:var(--muted);font-size:var(--fs-xs);text-transform:uppercase;"
+                "letter-spacing:0.05em;font-weight:600;'>" + label + "</div>"
+                "<div style='color:" + (accent or "var(--white)") + ";font-size:1.5rem;"
+                "font-weight:600;line-height:1.2;'>" + value + "</div></div>")
+
+    st.markdown(
+        "<div class='fe-card' style='padding:16px 20px;margin:2px 0 18px;'>"
+        "<div style='display:flex;align-items:center;gap:12px;margin-bottom:14px;'>"
+        + _hm_logo(_hm_team, 34) +
+        "<span style='color:var(--white);font-size:var(--fs-xl);font-weight:600;'>"
+        + str(_hm_team) + "</span>"
+        "<span style='background:" + _hm_sbg + ";color:" + _hm_sink + ";padding:3px 11px;"
+        "border-radius:999px;font-size:var(--fs-xs);font-weight:600;text-transform:uppercase;"
+        "letter-spacing:0.03em;'>" + _hm_stage + "</span></div>"
+        "<div style='display:flex;gap:18px;flex-wrap:wrap;'>"
+        + _hm_stat("Readiness", ("\u2014" if _hm_x != _hm_x else str(int(round(_hm_x)))), _hm_sbg)
+        + _hm_stat(str(CURRENT_SEASON) + " Finish",
+                   get_ordinal(_hm_myfin) if _hm_myfin else "\u2014")
+        + _hm_stat("List Depth", get_ordinal(_hm_rank) if _hm_rank else "\u2014")
+        + _hm_stat("Off Contract",
+                   (str(_hm_off[1]) + " in " + str(_hm_off[0])) if _hm_off else "\u2014",
+                   ("#f0a24b" if _hm_off and _hm_off[1] >= 12 else None))
+        + "</div></div>",
+        unsafe_allow_html=True,
+    )
+
+    # ── readiness strip, all 18 ─────────────────────────────────────────
+    st.markdown(
+        "<div style='color:var(--muted);font-size:var(--fs-xs);text-transform:uppercase;"
+        "letter-spacing:0.05em;font-weight:600;margin-bottom:6px;'>"
+        "Premiership readiness \u00b7 all 18 clubs</div>", unsafe_allow_html=True)
+
+    _hm_pts = sorted(
+        [(str(_r["Team"]), float(_r["X"])) for _, _r in _hm_ready.iterrows()],
+        key=lambda t: t[1])
+    # Three stagger lanes so neighbouring logos never sit on top of each other.
+    _hm_lane, _hm_last = {}, [-99.0, -99.0, -99.0]
+    for _t, _xv in _hm_pts:
+        for _ln in range(3):
+            if _xv - _hm_last[_ln] > 7.0:
+                _hm_lane[_t] = _ln
+                _hm_last[_ln] = _xv
+                break
+        else:
+            _hm_lane[_t] = 0
+            _hm_last[0] = _xv
+
+    _hm_marks = "".join(
+        "<div style='position:absolute;left:" + str(_x) + "%;top:4px;transform:translateX(-50%);"
+        "color:var(--muted);font-size:0.62rem;font-weight:600;text-transform:uppercase;"
+        "letter-spacing:0.06em;white-space:nowrap;'>" + _l + "</div>"
+        for _l, _x in (("Rebuild", 8), ("Developing", 28), ("Challenging", 50),
+                       ("Contending", 72), ("Cliff", 92)))
+    _hm_logos = "".join(
+        "<div title='" + html_lib.escape(_t + " \u2014 readiness " + str(int(round(_xv))))
+        + "' style='position:absolute;left:" + str(round(_xv, 2)) + "%;top:"
+        + str(30 + _hm_lane[_t] * 30) + "px;transform:translateX(-50%);"
+        + ("outline:2px solid var(--accent);outline-offset:2px;border-radius:50%;"
+           if _t == _hm_team else "")
+        + "'>" + _hm_logo(_t, 26) + "</div>"
+        for _t, _xv in _hm_pts)
+
+    st.markdown(
+        "<div style='position:relative;height:128px;border-radius:var(--radius);"
+        "background:linear-gradient(90deg,rgba(200,64,85,0.16) 0%,rgba(240,138,36,0.14) 24%,"
+        "rgba(242,201,76,0.11) 50%,rgba(47,191,113,0.14) 76%,rgba(79,93,117,0.18) 100%);"
+        "border:1px solid var(--border);overflow:hidden;margin-bottom:18px;'>"
+        + _hm_marks + _hm_logos + "</div>",
+        unsafe_allow_html=True,
+    )
+
+    # ── results vs list depth, and the ladder ───────────────────────────
+    _hm_gap = []
+    for _t in _hm_teams:
+        _f = _hm_fin.get(normalize_team_name(_t))
+        _lrw = _hm_ladder[_hm_ladder["Team"] == _t]
+        if _f is None or _lrw.empty:
+            continue
+        _hm_gap.append((_t, int(_lrw["Rank"].iloc[0]) - int(_f), int(_f),
+                        int(_lrw["Rank"].iloc[0])))
+    _hm_gap.sort(key=lambda r: -r[1])
+
+    def _hm_gap_card(title, note, rows, positive):
+        _h = ("<div class='fe-card' style='padding:14px 16px;height:100%;'>"
+              "<div style='color:var(--white);font-size:var(--fs-md);font-weight:600;'>"
+              + title + "</div><div style='color:var(--muted);font-size:var(--fs-xs);"
+              "margin:2px 0 10px;'>" + note + "</div>")
+        for _t, _d, _f, _r in rows:
+            _col = "#3fb97a" if positive else "#ef6b6b"
+            _h += ("<div style='display:flex;align-items:center;gap:9px;padding:6px 0;"
+                   "border-bottom:1px solid var(--border);'>" + _hm_logo(_t, 20)
+                   + "<span style='flex:1 1 auto;color:var(--white-dim);"
+                     "font-size:var(--fs-base);'>" + _t + "</span>"
+                     "<span style='color:var(--muted);font-size:var(--fs-xs);'>"
+                   + get_ordinal(_f) + " vs " + get_ordinal(_r) + " depth</span>"
+                     "<span style='color:" + _col + ";font-weight:600;"
+                     "font-size:var(--fs-sm);min-width:26px;text-align:right;'>"
+                   + ("+" if _d > 0 else "") + str(_d) + "</span></div>")
+        return _h + "</div>"
+
+    _hm_g1, _hm_g2, _hm_g3 = st.columns(3, gap="medium")
+    with _hm_g1:
+        st.markdown(_hm_gap_card(
+            "Punching above", "Finishing higher than list depth alone suggests",
+            _hm_gap[:4], True), unsafe_allow_html=True)
+    with _hm_g2:
+        st.markdown(_hm_gap_card(
+            "Underdelivering", "Talent on the list is not converting to wins",
+            list(reversed(_hm_gap[-4:])), False), unsafe_allow_html=True)
+    with _hm_g3:
+        _hm_lh = ("<div class='fe-card' style='padding:14px 16px;height:100%;'>"
+                  "<div style='color:var(--white);font-size:var(--fs-md);font-weight:600;'>"
+                  "Ladder</div><div style='color:var(--muted);font-size:var(--fs-xs);"
+                  "margin:2px 0 10px;'>" + str(CURRENT_SEASON)
+                  + " finishing order, top eight</div>")
+        for _t, _p in sorted(((t, p) for t, p in
+                              ((tt, _hm_fin.get(normalize_team_name(tt))) for tt in _hm_teams)
+                              if p is not None), key=lambda r: r[1])[:8]:
+            _hm_lh += ("<div style='display:flex;align-items:center;gap:9px;padding:5px 0;"
+                       "border-bottom:1px solid var(--border);'>"
+                       "<span style='color:var(--muted);font-size:var(--fs-xs);width:16px;'>"
+                       + str(_p) + "</span>" + _hm_logo(_t, 20)
+                       + "<span style='color:var(--white-dim);font-size:var(--fs-base);'>"
+                       + _t + "</span></div>")
+        st.markdown(_hm_lh + "</div>", unsafe_allow_html=True)
+
+    st.markdown("<div style='height:16px;'></div>", unsafe_allow_html=True)
+
+    # ── straight into the work ──────────────────────────────────────────
+    st.markdown(
+        "<div style='color:var(--muted);font-size:var(--fs-xs);text-transform:uppercase;"
+        "letter-spacing:0.05em;font-weight:600;margin-bottom:6px;'>Start here</div>",
+        unsafe_allow_html=True)
+    _hm_j = st.columns(5, gap="small")
+    for _col, _target, _lbl in (
+        (_hm_j[0], "Club Brief", "Club Brief"),
+        (_hm_j[1], "List Ladder", "List Ladder"),
+        (_hm_j[2], "Club List", "Club List"),
+        (_hm_j[3], "Overview", "Team Overview"),
+        (_hm_j[4], "Player Profile", "Player Profile"),
+    ):
+        with _col:
+            if st.button(_lbl, key="home_go_" + _target.replace(" ", "_"),
+                         use_container_width=True):
+                st.session_state.selected_page = _target
+                st.session_state.page_override = True
                 st.rerun()
-            st.markdown("</div>", unsafe_allow_html=True)
 
-    # ----- Dashboard Links for Selected Category -----
-    if st.session_state.home_category and st.session_state.home_category in PAGE_GROUPS:
-        active_cat = st.session_state.home_category
-        pages_in_cat = PAGE_GROUPS[active_cat]
-        cat_meta = AMS_CATEGORIES[active_cat]
-
-        st.markdown("<div class='ams-section-divider'></div>", unsafe_allow_html=True)
-        st.markdown(
-            f"<h3 style='text-align: center; margin-bottom: 16px;'>{cat_meta['icon']}  {active_cat}</h3>",
-            unsafe_allow_html=True,
-        )
-
-        # SVG silhouette icons for each page (rendered as inline SVG)
-        def _svg_icon(path_d, vbox="0 0 24 24"):
-            return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vbox}" fill="currentColor" width="40" height="40" style="opacity:0.85;"><path d="{path_d}"/></svg>'
-
-        page_svg_icons = {
-            # List Management & Recruiting
-            "Club List":       _svg_icon("M3 3h18v2H3V3zm0 4h18v2H3V7zm0 4h18v2H3v-2zm0 4h12v2H3v-2zm0 4h8v2H3v-2z"),
-            "Depth Chart":     _svg_icon("M3 3h4v18H3V3zm7 4h4v14h-4V7zm7 4h4v10h-4V11z"),
-            "Team Age Breakdown": _svg_icon("M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 3c1.66 0 3 1.34 3 3s-1.34 3-3 3-3-1.34-3-3 1.34-3 3-3zm0 14.2c-2.5 0-4.71-1.28-6-3.22.03-1.99 4-3.08 6-3.08 1.99 0 5.97 1.09 6 3.08-1.29 1.94-3.5 3.22-6 3.22z"),
-            "List Ladder":     _svg_icon("M3 21h18v-2H3v2zm0-4h14v-2H3v2zm0-4h18v-2H3v2zm0-4h10v-2H3v2zm0-6v2h18V3H3z"),
-            "Team List Summary": _svg_icon("M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zM6 20V4h7v5h5v11H6zm2-6h8v2H8v-2zm0-3h8v2H8v-2z"),
-            "List Breakdown - Traits": _svg_icon("M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"),
-            "Contract Status": _svg_icon("M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zm-1 7V3.5L18.5 9H13zM9.88 15.12l-1.41 1.41L11 19.06l4.24-4.24-1.41-1.41L11 16.24l-1.12-1.12z"),
-            # Team Performance
-            "Overview":        _svg_icon("M3 3v18h18V3H3zm16 16H5V5h14v14zM7 12h2v5H7v-5zm4-3h2v8h-2V9zm4-2h2v10h-2V7z"),
-            "Team Breakdown":  _svg_icon("M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM9 17H7v-7h2v7zm4 0h-2V7h2v10zm4 0h-2v-4h2v4z"),
-            "Team Compare":   _svg_icon("M10 3H4c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h6c.55 0 1-.45 1-1V4c0-.55-.45-1-1-1zm0 10H4c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h6c.55 0 1-.45 1-1v-6c0-.55-.45-1-1-1zm10-10h-6c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h6c.55 0 1-.45 1-1V4c0-.55-.45-1-1-1zm0 10h-6c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h6c.55 0 1-.45 1-1v-6c0-.55-.45-1-1-1z"),
-            "Game Trends":    _svg_icon("M16 6l2.29 2.29-4.88 4.88-4-4L2 16.59 3.41 18l6-6 4 4 6.3-6.29L22 12V6h-6z"),
-            "Game Predictor": _svg_icon("M2 4v16h20V4H2zm18 14H4V6h16v12zM6 12h3v4H6v-4zm5-4h2v8h-2V8zm5 2h3v6h-3v-6z"),
-            "Game Model Scorecard": _svg_icon("M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm-1-13h2v6h-2V7zm0 8h2v2h-2v-2z"),
-            "Best 23":         _svg_icon("M12 2L15.09 8.26L22 9.27L17 14.14L18.18 21.02L12 17.77L5.82 21.02L7 14.14L2 9.27L8.91 8.26L12 2z"),
-            "Ladder":          _svg_icon("M3 21h18v-2H3v2zm0-4h14v-2H3v2zm0-4h18v-2H3v2zm0-4h10v-2H3v2zm0-6v2h18V3H3z"),
-            # Individual Performance
-            "Player Profile":  _svg_icon("M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"),
-            "IDP":             _svg_icon("M16 6l2.29 2.29-4.88 4.88-4-4L2 16.59 3.41 18l6-6 4 4 6.3-6.29L22 12V6h-6z"),
-            "Custom Player Comparison": _svg_icon("M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"),
-            "Player Rating Matrix": _svg_icon("M3 3v18h18V3H3zm16 16H5V5h14v14zM7 12h2v5H7v-5zm4-3h2v8h-2V9zm4-2h2v10h-2V7z"),
-        }
-
-        page_icons = {pg: _svg_for_page(pg, 20) for pg in PAGE_ICON_MAP if pg != "Home"}
-
-        page_descriptions = {
-            "Overview": "High-level team performance snapshot",
-            "Team Breakdown": "Detailed team statistics and analysis",
-            "Team Compare": "Head-to-head team comparison",
-            "Game Trends": "What the Top 4 teams are doing",
-            "Game Predictor": "Simulate match-day scenarios",
-            "Game Model Scorecard": "Evaluate game model execution",
-            "Best 23": "Optimal team selection analysis",
-            "Club List": "Full club list with player details",
-            "Depth Chart": "Positional depth across the squad",
-            "Team Age Breakdown": "Age profile and list demographics",
-            "List Ladder": "Salary and list position rankings",
-            "Team List Summary": "Summary of squad composition",
-            "List Breakdown - Traits": "Trait distribution across the list",
-            "Contract Status": "Player contract and free-agency status",
-            "Player Profile": "Individual player performance deep-dive",
-            "IDP": "Individual Development Plans",
-            "Custom Player Comparison": "Side-by-side player comparison tool",
-            "Player Rating Matrix": "Round-by-round player rating heat map",
-            "Ladder": "Season ladder with team ratings",
-        }
-
-        # Determine dashboard card accent colour
-        _dash_accent = _pri if _has_brand else cat_meta["colour"]
-
-        # Short labels for tile buttons
-        page_short_labels = {
-            "Overview": "Overview", "Team Breakdown": "Breakdown", "Team Compare": "Compare",
-            "Game Trends": "Trends", "Game Predictor": "Predictor", "Game Model Scorecard": "Scorecard", "Best 23": "Best 23",
-            "Club List": "Club List", "Depth Chart": "Depth Chart",
-            "Team Age Breakdown": "Age Profile", "List Ladder": "List Ladder",
-            "Team List Summary": "List Summary", "List Breakdown - Traits": "Traits",
-            "Contract Status": "Contracts",
-            "Player Profile": "Profile",
-            "IDP": "IDP", "Custom Player Comparison": "Compare",
-            "Player Rating Matrix": "Rating Matrix",
-            "Ladder": "Ladder",
-        }
-
-        # CSS to style sub-page tile buttons as large square icon tiles
-        st.markdown(f"""
-        <style>
-        /* Sub-page tile styling */
-        .ams-tile-card-wrap {{
-            background: linear-gradient(135deg, rgba(255,255,255,0.04), rgba(255,255,255,0.00));
-            border: 1px solid {_dash_accent}28;
-            border-radius: 14px;
-            padding: 22px 8px 16px 8px;
-            text-align: center;
-            transition: all 0.25s ease;
-            cursor: default;
-        }}
-        .ams-tile-card-wrap:hover {{
-            background: {_dash_accent}14;
-            border-color: {_dash_accent}55;
-            transform: translateY(-3px);
-            box-shadow: 0 8px 24px rgba(0,0,0,0.3);
-        }}
-        .ams-tile-card-wrap svg {{
-            width: 44px;
-            height: 44px;
-            color: rgba(255,255,255,0.80);
-            filter: drop-shadow(0 2px 6px rgba(0,0,0,0.35));
-            margin-bottom: 8px;
-        }}
-        .ams-tile-card-wrap:hover svg {{
-            color: rgba(255,255,255,0.95);
-        }}
-        .ams-tile-card-wrap .tile-label {{
-            font-weight: 700;
-            font-size: 0.82em;
-            color: rgba(255,255,255,0.88);
-            letter-spacing: 0.02em;
-        }}
-        .ams-tile-card-wrap:hover .tile-label {{
-            color: #FFFFFF;
-        }}
-        /* Style the Streamlit button under tiles as a minimal select link */
-        .ams-tile-select {{
-            margin-top: -4px;
-        }}
-        .ams-tile-select [data-testid="stButton"] > button {{
-            background: transparent !important;
-            border: none !important;
-            padding: 6px 8px !important;
-            min-height: 28px !important;
-            height: 28px !important;
-            color: {_dash_accent}88 !important;
-            font-size: 0.70em !important;
-            font-weight: 500 !important;
-            letter-spacing: 0.06em !important;
-            text-transform: uppercase !important;
-            transition: all 0.2s ease !important;
-        }}
-        .ams-tile-select [data-testid="stButton"] > button:hover {{
-            color: {_dash_accent} !important;
-            text-decoration: underline !important;
-            background: transparent !important;
-        }}
-        .ams-tile-select [data-testid="stButton"] > button:focus {{
-            box-shadow: none !important;
-        }}
-        </style>
-        """, unsafe_allow_html=True)
-
-        # Render square icon tiles in rows of 4
-        row_size = 4
-        for row_start in range(0, len(pages_in_cat), row_size):
-            row_pages = pages_in_cat[row_start:row_start + row_size]
-            btn_cols = st.columns(row_size, gap="small")
-            for j, pg in enumerate(row_pages):
-                with btn_cols[j]:
-                    svg_icon = page_svg_icons.get(pg, "")
-                    short_label = page_short_labels.get(pg, pg)
-                    # Visual tile card
-                    st.markdown(f"""<div class='ams-tile-card-wrap'>
-                        {svg_icon}
-                        <div class='tile-label'>{short_label}</div>
-                    </div>""", unsafe_allow_html=True)
-                    # Minimal select button
-                    st.markdown("<div class='ams-tile-select'>", unsafe_allow_html=True)
-                    if st.button(
-                        f"Select ›",
-                        key=f"ams_page_{pg}",
-                        use_container_width=True,
-                    ):
-                        st.session_state.selected_page = pg
-                        st.session_state.page_override = True
-                        st.rerun()
-                    st.markdown("</div>", unsafe_allow_html=True)
-
+    render_footer()
 import hashlib
 import random
 import pandas as pd
@@ -5284,7 +6193,11 @@ def _phase_card(title: str, rating: int, stats_rows):
 
 def render_game_day_playground(teams: list[str]):
     _gd_icon = _svg_inline('gamepad', 40)
-    st.markdown(f"""<div style="background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);padding: 40px 20px;border-radius: 16px;box-shadow: 0 8px 24px rgba(0,0,0,0.4);margin-bottom: 32px;text-align: center;"><h1 style="color: #FFFFFF;font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-weight: 900;font-size: 48px;margin: 0 0 12px 0;letter-spacing: 0.02em;text-shadow: 2px 2px 8px rgba(0,0,0,0.5);">{_gd_icon} Game Predictor</h1><p style="color: rgba(255,255,255,0.8);font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size: 16px;margin: 0;font-weight: 600;letter-spacing: 0.03em;">Select two teams and compare their 5 phases of the game side-by-side.</p></div>""", unsafe_allow_html=True)
+    render_page_header(
+        "Game Predictor",
+        "Select two teams and compare their 5 phases of the game side-by-side.",
+        "gamepad",
+    )
 
     # -------------------------------------------------
     # SAFETY: build teams if global list is empty
@@ -5376,7 +6289,7 @@ def render_game_day_playground(teams: list[str]):
         if score >= 60: return "#90EE90"   # Good - Light Green
         if score >= 40: return "#FFD700"   # Average - Gold
         if score >= 20: return "#FFA500"   # Below Average - Orange
-        return "#FF0000"                    # Poor - Red
+        return "#C84055"                    # Poor - Red
 
     def _gdp_zone_tile(label: str, rating: int, subtitle: str = "") -> str:
         col = _gdp_colour(rating)
@@ -6312,7 +7225,7 @@ if page == "Overview":
 
     # Use render_sortable_table for working JavaScript sorting
     # Explicit height so all 18 teams show without scrolling (easy screen-grab)
-    render_sortable_table("\n".join(html), height=1200)
+    render_sortable_table("\n".join(html))
 
     st.caption(f"Teams shown: {ladder_view['Team'].nunique()} (should be 18)")
 
@@ -6443,8 +7356,8 @@ if page == "Overview":
                             r_, g_, b_ = int(rank_bg[1:3], 16), int(rank_bg[3:5], 16), int(rank_bg[5:7], 16)
                             comp_html.append(f"<td style='background:rgba({r_},{g_},{b_},{opacity:.3f});color:white;'>{get_ordinal(int(rank_val))}</td>")
                         else:
-                            comp_html.append("<td style='color:#666;'>N/A</td>")
-                            comp_html.append("<td style='color:#666;'>—</td>")
+                            comp_html.append("<td style='color:var(--muted);'>N/A</td>")
+                            comp_html.append("<td style='color:var(--muted);'>—</td>")
                 
                 comp_html.append("</tr>")
             
@@ -6458,6 +7371,437 @@ if page == "Overview":
 
 
 # ================= TEAM BREAKDOWN =================
+
+elif page == "Club Brief":
+    render_page_header(
+        "Club Brief",
+        "Where this list stands, and where the holes are",
+        "list",
+    )
+
+    _cb_c1, _cb_c2, _cb_c3 = st.columns([2, 1.8, 2.8])
+    with _cb_c2:
+        _cb_seasons = list(AVAILABLE_SEASONS)
+        _cb_season = st.selectbox(
+            "Season",
+            _cb_seasons,
+            index=_cb_seasons.index(CURRENT_SEASON) if CURRENT_SEASON in _cb_seasons else 0,
+            key="cb_season",
+        )
+
+    _cb_skel = st.empty()
+    _cb_skel.markdown(skeleton_html(6), unsafe_allow_html=True)
+    _cb_ready, _cb_ladder, _cb_agepct, _cb_contracts = build_club_brief_models(_cb_season)
+    _cb_skel.empty()
+
+    if _cb_ready is None or _cb_ladder is None:
+        render_info_box(
+            "Could not build the brief for " + str(_cb_season) +
+            " &mdash; the readiness or depth model returned no data for this season.",
+            "warning",
+        )
+        st.stop()
+
+    _cb_teams = sorted(_cb_ladder["Team"].dropna().astype(str).unique())
+    _cb_pref = st.session_state.get("default_team")
+    _cb_idx = _cb_teams.index(_cb_pref) if _cb_pref in _cb_teams else 0
+    with _cb_c1:
+        _cb_team = st.selectbox("Club", _cb_teams, index=_cb_idx, key="cb_team")
+
+    # ── pull this club's row out of each model ──────────────────────────
+    _cb_rrow = _cb_ready[_cb_ready["Team"] == _cb_team]
+    _cb_stage = str(_cb_rrow["Stage"].iloc[0]) if not _cb_rrow.empty else "Unknown"
+    _cb_x = float(_cb_rrow["X"].iloc[0]) if not _cb_rrow.empty else float("nan")
+
+    _cb_lrow = _cb_ladder[_cb_ladder["Team"] == _cb_team]
+    _cb_lrank = int(_cb_lrow["Rank"].iloc[0]) if not _cb_lrow.empty else None
+    _cb_lpts = float(_cb_lrow["Total Points"].iloc[0]) if not _cb_lrow.empty else 0.0
+
+    # Finishing position, finals-adjusted where the season has reached them.
+    _cb_finish = None
+    try:
+        _cb_fin_map = load_finals_adjusted_positions(_cb_season) or {}
+        _cb_finish = _cb_fin_map.get(normalize_team_name(_cb_team))
+        if _cb_finish is None:
+            _cb_ld = load_afl_ladder_positions()
+            if not _cb_ld.empty and {"Season", "Position", "Team"}.issubset(_cb_ld.columns):
+                _cb_sub = _cb_ld[_cb_ld["Season"] == _cb_season]
+                for _, _lr in _cb_sub.iterrows():
+                    if normalize_team_name(str(_lr["Team"])) == normalize_team_name(_cb_team):
+                        _cb_finish = int(_lr["Position"])
+                        break
+    except Exception:
+        _cb_finish = None
+
+    _cb_stage_colours = {
+        "Rebuild":     ("#c84055", "#FFFFFF"),
+        "Developing":  ("#f08a24", "#101216"),
+        "Challenging": ("#f2c94c", "#101216"),
+        "Contending":  ("#2fbf71", "#101216"),
+        "Cliff":       ("#4f5d75", "#FFFFFF"),
+    }
+    _cb_sbg, _cb_sink = _cb_stage_colours.get(_cb_stage, ("#4f5d75", "#FFFFFF"))
+
+    # ── verdict ─────────────────────────────────────────────────────────
+    _cb_logo_html = ""
+    try:
+        _cb_lp = get_team_logo_path(_cb_team)
+        if _cb_lp:
+            with open(_cb_lp, "rb") as _lf:
+                _cb_b64 = base64.b64encode(_lf.read()).decode()
+            _cb_logo_html = (
+                "<img src='data:image/png;base64," + _cb_b64 + "' "
+                "style='width:54px;height:54px;object-fit:contain;flex:0 0 auto;'/>"
+            )
+    except Exception:
+        _cb_logo_html = ""
+
+    _cb_gap_txt = ""
+    if _cb_finish is not None and _cb_lrank is not None:
+        _cb_delta = _cb_lrank - int(_cb_finish)
+        if _cb_delta >= 3:
+            _cb_gap_txt = (
+                "They are finishing " + str(abs(_cb_delta)) + " places higher than their list depth ranks, "
+                "which is a coaching and system story rather than a talent one."
+            )
+        elif _cb_delta <= -3:
+            _cb_gap_txt = (
+                "They are finishing " + str(abs(_cb_delta)) + " places lower than their list depth ranks &mdash; "
+                "the talent is on the list but it is not converting to wins."
+            )
+        else:
+            _cb_gap_txt = "Results and list depth are broadly in line."
+
+    _cb_verdict = (
+        "<div class='fe-card' style='display:flex;align-items:center;gap:18px;padding:18px 20px;margin-bottom:14px;'>"
+        + _cb_logo_html +
+        "<div style='flex:1 1 auto;min-width:0;'>"
+        "<div style='display:flex;align-items:center;gap:10px;flex-wrap:wrap;'>"
+        "<span style='font-size:var(--fs-xl);font-weight:600;color:var(--white);'>" + str(_cb_team) + "</span>"
+        "<span style='background:" + _cb_sbg + ";color:" + _cb_sink + ";padding:3px 11px;border-radius:999px;"
+        "font-size:var(--fs-xs);font-weight:600;letter-spacing:0.03em;text-transform:uppercase;'>" + _cb_stage + "</span>"
+        "</div>"
+        "<div style='color:var(--muted-light);font-size:var(--fs-base);margin-top:5px;'>" + _cb_gap_txt + "</div>"
+        "</div></div>"
+    )
+    st.markdown(_cb_verdict, unsafe_allow_html=True)
+
+    # ── KPI row ─────────────────────────────────────────────────────────
+    def _cb_kpi(label, value, sub, accent=None):
+        _col = accent or "var(--white)"
+        return (
+            "<div class='fe-card' style='padding:14px 16px;height:100%;'>"
+            "<div style='color:var(--muted);font-size:var(--fs-xs);text-transform:uppercase;"
+            "letter-spacing:0.05em;font-weight:600;'>" + label + "</div>"
+            "<div style='color:" + _col + ";font-size:1.75rem;font-weight:600;line-height:1.15;margin-top:6px;'>"
+            + value + "</div>"
+            "<div style='color:var(--muted-light);font-size:var(--fs-xs);margin-top:3px;'>" + sub + "</div>"
+            "</div>"
+        )
+
+    _cb_k1, _cb_k2, _cb_k3, _cb_k4 = st.columns(4, gap="small")
+    with _cb_k1:
+        st.markdown(_cb_kpi(
+            "Readiness",
+            ("&mdash;" if _cb_x != _cb_x else str(int(round(_cb_x)))),
+            _cb_stage + " &middot; 0&ndash;100 scale",
+            _cb_sbg,
+        ), unsafe_allow_html=True)
+    with _cb_k2:
+        st.markdown(_cb_kpi(
+            str(_cb_season) + " Finish",
+            (get_ordinal(int(_cb_finish)) if _cb_finish is not None else "&mdash;"),
+            "Finals-adjusted where played",
+        ), unsafe_allow_html=True)
+    with _cb_k3:
+        st.markdown(_cb_kpi(
+            "List Depth",
+            (get_ordinal(_cb_lrank) if _cb_lrank is not None else "&mdash;"),
+            str(round(_cb_lpts, 1)) + " tier points",
+        ), unsafe_allow_html=True)
+
+    # ── contract cliff ──────────────────────────────────────────────────
+    _cb_exp_counts = {}
+    _cb_exp_names = {}
+    if _cb_contracts is not None and not _cb_contracts.empty and {"Team", "Expiry Year"}.issubset(_cb_contracts.columns):
+        _cb_cn = _cb_contracts.copy()
+        _cb_cn["_norm"] = _cb_cn["Team"].astype(str).apply(normalize_team_name)
+        _cb_mine = _cb_cn[_cb_cn["_norm"] == normalize_team_name(_cb_team)]
+        for _yr, _grp in _cb_mine.groupby("Expiry Year"):
+            try:
+                _yi = int(_yr)
+            except (TypeError, ValueError):
+                continue
+            if _yi < _cb_season:
+                continue
+            _cb_exp_counts[_yi] = len(_grp)
+            _cb_exp_names[_yi] = [str(_n) for _n in _grp.get("Name", pd.Series(dtype=str)).dropna().tolist()]
+
+    _cb_next_yr = min(_cb_exp_counts) if _cb_exp_counts else None
+    with _cb_k4:
+        st.markdown(_cb_kpi(
+            "Off Contract",
+            (str(_cb_exp_counts[_cb_next_yr]) if _cb_next_yr is not None else "&mdash;"),
+            ("End of " + str(_cb_next_yr) if _cb_next_yr is not None else "No contract data"),
+            ("#f0a24b" if _cb_next_yr is not None and _cb_exp_counts[_cb_next_yr] >= 12 else None),
+        ), unsafe_allow_html=True)
+
+    st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
+
+    # ── strengths and holes, straight off the depth ladder ──────────────
+    _cb_pos_rows = []
+    for _p in DEPTH_POSITIONS:
+        if _p in _cb_lrow.columns and (_p + "_Rank") in _cb_lrow.columns and not _cb_lrow.empty:
+            _cb_pos_rows.append((_p, float(_cb_lrow[_p].iloc[0]), int(_cb_lrow[_p + "_Rank"].iloc[0])))
+    _cb_pos_rows.sort(key=lambda r: r[2])
+
+    def _cb_rank_colour(rk):
+        if rk <= 4:
+            return ("#1f7a44", "#FFFFFF")
+        if rk <= 7:
+            return ("#2fbf71", "#101216")
+        if rk <= 11:
+            return ("#f2c94c", "#101216")
+        if rk <= 15:
+            return ("#f08a24", "#101216")
+        return ("#c84055", "#FFFFFF")
+
+    def _cb_pos_block(title, rows, note):
+        _h = (
+            "<div class='fe-card' style='padding:16px 18px;height:100%;'>"
+            "<div style='color:var(--white);font-size:var(--fs-md);font-weight:600;'>" + title + "</div>"
+            "<div style='color:var(--muted);font-size:var(--fs-xs);margin:2px 0 12px;'>" + note + "</div>"
+        )
+        for _p, _pts, _rk in rows:
+            _bg, _ink = _cb_rank_colour(_rk)
+            _h += (
+                "<div style='display:flex;align-items:center;justify-content:space-between;gap:10px;"
+                "padding:8px 0;border-bottom:1px solid var(--border);'>"
+                "<span style='color:var(--white-dim);font-size:var(--fs-base);'>" + _p + "</span>"
+                "<span style='display:flex;align-items:center;gap:8px;flex:0 0 auto;'>"
+                "<span style='color:var(--muted-light);font-size:var(--fs-sm);'>" + str(round(_pts, 1)) + " pts</span>"
+                "<span style='background:" + _bg + ";color:" + _ink + ";padding:2px 9px;border-radius:999px;"
+                "font-size:var(--fs-xs);font-weight:600;min-width:42px;text-align:center;'>"
+                + get_ordinal(_rk) + "</span></span></div>"
+            )
+        return _h + "</div>"
+
+    _cb_s1, _cb_s2 = st.columns(2, gap="medium")
+    with _cb_s1:
+        st.markdown(_cb_pos_block(
+            "Strengths", _cb_pos_rows[:3],
+            "Best-ranked position groups in the competition",
+        ), unsafe_allow_html=True)
+    with _cb_s2:
+        # Only call something a hole if it actually is one. A club reading
+        # "Ruck is a hole" next to a 9th-place rank stops trusting the page.
+        _cb_worst = _cb_pos_rows[-1][2] if _cb_pos_rows else 0
+        if _cb_worst >= 16:
+            _cb_h_title, _cb_h_note = "Holes", "Bottom-three ranked in the competition &mdash; the recruiting priority"
+        elif _cb_worst >= 12:
+            _cb_h_title, _cb_h_note = "Holes", "Weakest position groups &mdash; the recruiting priority"
+        else:
+            _cb_h_title, _cb_h_note = (
+                "Weakest Areas",
+                "No position group ranks outside the top " + str(_cb_worst) + " &mdash; a balanced list",
+            )
+        st.markdown(_cb_pos_block(
+            _cb_h_title, list(reversed(_cb_pos_rows[-3:])), _cb_h_note,
+        ), unsafe_allow_html=True)
+
+    st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
+
+    # ── age profile ─────────────────────────────────────────────────────
+    _cb_a1, _cb_a2 = st.columns(2, gap="medium")
+    with _cb_a1:
+        _cb_mine_age = _cb_agepct[_cb_agepct["Team"] == _cb_team] if _cb_agepct is not None else None
+        _cb_ah = (
+            "<div class='fe-card' style='padding:16px 18px;height:100%;'>"
+            "<div style='color:var(--white);font-size:var(--fs-md);font-weight:600;'>Age Profile</div>"
+            "<div style='color:var(--muted);font-size:var(--fs-xs);margin:2px 0 12px;'>"
+            "Share of the list&rsquo;s rating points by age band</div>"
+        )
+        if _cb_mine_age is not None and not _cb_mine_age.empty:
+            _cb_bandmap = dict(zip(_cb_mine_age["Age_Band"].astype(str), _cb_mine_age["Pct"]))
+            for _band in AGE_BANDS:
+                _pct = float(_cb_bandmap.get(str(_band), 0.0))
+                _cb_ah += (
+                    "<div style='margin-bottom:10px;'>"
+                    "<div style='display:flex;justify-content:space-between;font-size:var(--fs-sm);"
+                    "color:var(--white-dim);margin-bottom:4px;'>"
+                    "<span>" + str(_band) + "</span><span>" + str(round(_pct, 1)) + "%</span></div>"
+                    "<div style='height:7px;border-radius:999px;background:var(--surface-mid);overflow:hidden;'>"
+                    "<div style='height:100%;width:" + str(round(min(_pct, 100.0), 1)) + "%;"
+                    "background:var(--accent);border-radius:999px;'></div></div></div>"
+                )
+        else:
+            _cb_ah += "<div style='color:var(--muted);font-size:var(--fs-sm);'>No age data for this season.</div>"
+        st.markdown(_cb_ah + "</div>", unsafe_allow_html=True)
+
+    with _cb_a2:
+        _cb_ch = (
+            "<div class='fe-card' style='padding:16px 18px;height:100%;'>"
+            "<div style='color:var(--white);font-size:var(--fs-md);font-weight:600;'>Contract Cliff</div>"
+            "<div style='color:var(--muted);font-size:var(--fs-xs);margin:2px 0 12px;'>"
+            "Players out of contract at the end of each season</div>"
+        )
+        if _cb_exp_counts:
+            _cb_mx = max(_cb_exp_counts.values()) or 1
+            for _yr in sorted(_cb_exp_counts)[:4]:
+                _n = _cb_exp_counts[_yr]
+                _w = round(_n / _cb_mx * 100.0, 1)
+                _bar = "#f0a24b" if _n >= 12 else "var(--accent)"
+                _cb_ch += (
+                    "<div style='margin-bottom:10px;'>"
+                    "<div style='display:flex;justify-content:space-between;font-size:var(--fs-sm);"
+                    "color:var(--white-dim);margin-bottom:4px;'>"
+                    "<span>" + str(_yr) + "</span><span>" + str(_n) + " players</span></div>"
+                    "<div style='height:7px;border-radius:999px;background:var(--surface-mid);overflow:hidden;'>"
+                    "<div style='height:100%;width:" + str(_w) + "%;background:" + _bar + ";"
+                    "border-radius:999px;'></div></div></div>"
+                )
+            if _cb_next_yr is not None and _cb_exp_names.get(_cb_next_yr):
+                _cb_nm = sorted(_cb_exp_names[_cb_next_yr])
+                _cb_ch += (
+                    "<div style='margin-top:12px;padding-top:10px;border-top:1px solid var(--border);"
+                    "color:var(--muted-light);font-size:var(--fs-xs);line-height:1.6;'>"
+                    "<span style='color:var(--muted);text-transform:uppercase;letter-spacing:0.05em;"
+                    "font-weight:600;'>Out of contract end of " + str(_cb_next_yr) + "</span><br/>"
+                    + html_lib.escape(", ".join(_cb_nm)) + "</div>"
+                )
+        else:
+            _cb_ch += "<div style='color:var(--muted);font-size:var(--fs-sm);'>No contract data for this club.</div>"
+        st.markdown(_cb_ch + "</div>", unsafe_allow_html=True)
+
+    st.markdown("<div style='height:16px;'></div>", unsafe_allow_html=True)
+
+    # ── take it away ────────────────────────────────────────────────────
+    _cb_ages_ordered = []
+    if _cb_agepct is not None:
+        _cb_mine_pct = _cb_agepct[_cb_agepct["Team"] == _cb_team]
+        _cb_pctmap = dict(zip(_cb_mine_pct["Age_Band"].astype(str), _cb_mine_pct["Pct"]))
+        # Age order, not size order: a brief that lists 30+ above Under 22
+        # because the bar is longer reads as an error.
+        _cb_ages_ordered = [(str(_b), float(_cb_pctmap.get(str(_b), 0.0))) for _b in AGE_BANDS]
+
+    _cb_brief = {
+        "team": _cb_team,
+        "season": _cb_season,
+        "stage": _cb_stage,
+        "verdict": _cb_gap_txt.replace("&mdash;", "\u2014"),
+        "kpis": [
+            ("Readiness", ("\u2014" if _cb_x != _cb_x else str(int(round(_cb_x)))),
+             _cb_stage + " \u00b7 0-100 scale", _cb_export_rgb(_cb_sbg)),
+            (str(_cb_season) + " Finish",
+             (get_ordinal(int(_cb_finish)) if _cb_finish is not None else "\u2014"),
+             "Finals-adjusted where played", None),
+            ("List Depth", (get_ordinal(_cb_lrank) if _cb_lrank is not None else "\u2014"),
+             str(round(_cb_lpts, 1)) + " tier points", None),
+            ("Off Contract",
+             (str(_cb_exp_counts[_cb_next_yr]) if _cb_next_yr is not None else "\u2014"),
+             ("End of " + str(_cb_next_yr) if _cb_next_yr is not None else "No contract data"),
+             ((0xF0 / 255, 0xA2 / 255, 0x4B / 255)
+              if _cb_next_yr is not None and _cb_exp_counts[_cb_next_yr] >= 12 else None)),
+        ],
+        "strengths": _cb_pos_rows[:3],
+        "holes": list(reversed(_cb_pos_rows[-3:])),
+        "holes_title": _cb_h_title,
+        "holes_note": _cb_h_note.replace("&mdash;", "\u2014"),
+        "age": _cb_ages_ordered,
+        "contracts": sorted(_cb_exp_counts.items())[:4],
+        "expiring_year": _cb_next_yr,
+        "expiring_names": sorted(_cb_exp_names.get(_cb_next_yr, [])),
+        "logo_path": get_team_logo_path(_cb_team),
+        "generated": "Generated " + _dt.date.today().strftime("%d %b %Y"),
+    }
+    _cb_stem = str(_cb_team).replace(" ", "_") + "_Club_Brief_" + str(_cb_season)
+
+    st.markdown(
+        "<div style='color:var(--muted);font-size:var(--fs-xs);text-transform:uppercase;"
+        "letter-spacing:0.05em;font-weight:600;margin-bottom:6px;'>Take it away</div>",
+        unsafe_allow_html=True,
+    )
+    _cb_x1, _cb_x2, _cb_x3, _cb_x4 = st.columns(4, gap="small")
+
+    with _cb_x1:
+        try:
+            _cb_sum = pd.DataFrame([
+                ("Club", _cb_team),
+                ("Season", _cb_season),
+                ("Readiness stage", _cb_stage),
+                ("Readiness score (0-100)", "" if _cb_x != _cb_x else round(_cb_x, 1)),
+                ("Finishing position", _cb_finish if _cb_finish is not None else ""),
+                ("List depth rank", _cb_lrank if _cb_lrank is not None else ""),
+                ("List depth tier points", round(_cb_lpts, 1)),
+                ("Off contract end of " + str(_cb_next_yr) if _cb_next_yr is not None
+                 else "Off contract", _cb_exp_counts.get(_cb_next_yr, "")),
+            ], columns=["Measure", "Value"])
+            _cb_posdf = pd.DataFrame(
+                [(_p, round(_pts, 1), _rk) for _p, _pts, _rk in _cb_pos_rows],
+                columns=["Position", "Tier Points", "Competition Rank"],
+            )
+            _cb_agedf = pd.DataFrame(_cb_ages_ordered, columns=["Age Band", "Share %"]).round(1)
+            _cb_condf = pd.DataFrame(
+                [(_y, _n) for _y in sorted(_cb_exp_names) for _n in sorted(_cb_exp_names[_y])],
+                columns=["Expiry Year", "Player"],
+            )
+            _cb_buf = _io.BytesIO()
+            with pd.ExcelWriter(_cb_buf, engine="openpyxl") as _xw:
+                _cb_sum.to_excel(_xw, sheet_name="Summary", index=False)
+                _cb_posdf.to_excel(_xw, sheet_name="Positional Depth", index=False)
+                _cb_agedf.to_excel(_xw, sheet_name="Age Profile", index=False)
+                _cb_condf.to_excel(_xw, sheet_name="Contracts", index=False)
+            st.download_button(
+                "Excel", data=_cb_buf.getvalue(), file_name=_cb_stem + ".xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True, key="cb_export_xlsx",
+            )
+        except Exception as _xe:
+            st.caption("Excel unavailable: " + str(_xe))
+
+    with _cb_x2:
+        try:
+            from exporters import build_club_brief_pdf as _mk_pdf
+            st.download_button(
+                "PDF", data=_mk_pdf(_cb_brief), file_name=_cb_stem + ".pdf",
+                mime="application/pdf", use_container_width=True, key="cb_export_pdf",
+            )
+        except Exception as _xe:
+            st.caption("PDF unavailable: " + str(_xe))
+
+    with _cb_x3:
+        try:
+            from exporters import build_club_brief_pptx as _mk_pptx
+            st.download_button(
+                "PowerPoint", data=_mk_pptx(_cb_brief), file_name=_cb_stem + ".pptx",
+                mime=("application/vnd.openxmlformats-officedocument."
+                      "presentationml.presentation"),
+                use_container_width=True, key="cb_export_pptx",
+            )
+        except Exception as _xe:
+            st.caption("PowerPoint unavailable: " + str(_xe))
+
+    st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
+
+    # ── jump-off points into the detail ─────────────────────────────────
+    st.markdown(
+        "<div style='color:var(--muted);font-size:var(--fs-xs);text-transform:uppercase;"
+        "letter-spacing:0.05em;font-weight:600;margin-bottom:6px;'>Go deeper</div>",
+        unsafe_allow_html=True,
+    )
+    _cb_j1, _cb_j2, _cb_j3, _cb_j4 = st.columns(4, gap="small")
+    for _col, _target, _lbl in (
+        (_cb_j1, "List Ladder", "Positional depth"),
+        (_cb_j2, "Team Age Breakdown", "Readiness continuum"),
+        (_cb_j3, "Contract Status", "Contracts & free agency"),
+        (_cb_j4, "Club List", "Full squad"),
+    ):
+        with _col:
+            if st.button(_lbl, key="cb_jump_" + _target.replace(" ", "_"), use_container_width=True):
+                st.session_state.selected_page = _target
+                st.rerun()
+
+    render_footer()
 
 elif page == "Team Breakdown":
     render_page_header("Team Breakdown", "Detailed Team Performance Analysis", "chart_trend")
@@ -6759,9 +8103,9 @@ elif page == "Team Breakdown":
                 bg_gradient = "linear-gradient(135deg, rgba(255,165,0,0.2) 0%, rgba(255,165,0,0.1) 100%)"
                 border_color = "#FFA500"
             else:
-                color = "#FF0000"  # Poor - Red
+                color = "#C84055"  # Poor - Red
                 bg_gradient = "linear-gradient(135deg, rgba(255,0,0,0.2) 0%, rgba(255,0,0,0.1) 100%)"
-                border_color = "#DD0000"
+                border_color = "#A83346"
         else:
             color = "grey"
             bg_gradient = "linear-gradient(135deg, rgba(128,128,128,0.2) 0%, rgba(128,128,128,0.1) 100%)"
@@ -7188,9 +8532,9 @@ elif page == "Team Breakdown":
                         bg_gradient = "linear-gradient(135deg, rgba(255,165,0,0.3) 0%, rgba(255,165,0,0.1) 100%)"
                         border_color = "#FFA500"
                     else:
-                        main_color = "#FF0000"  # Poor - Red
+                        main_color = "#C84055"  # Poor - Red
                         bg_gradient = "linear-gradient(135deg, rgba(255,0,0,0.3) 0%, rgba(255,0,0,0.1) 100%)"
-                        border_color = "#DD0000"
+                        border_color = "#A83346"
                     # compute ordinal (1st, 2nd, 3rd, 4th...)
                     try:
                         r_int = int(rank)
@@ -8827,7 +10171,7 @@ elif page == "Game Trends":
     st.markdown(
         f"<h2 style='text-align:center;color:#FFFFFF;margin-bottom:6px;font-size:1.5em;'>"
         f"{_svg_inline('trophy', 24)} Key Findings</h2>"
-        f"<p style='text-align:center;color:#777;font-size:0.85em;margin-bottom:28px;'>"
+        f"<p style='text-align:center;color:var(--muted);font-size:0.85em;margin-bottom:28px;'>"
         f"What distinguishes the Top 4 teams on the AFL ladder from the competition</p>",
         unsafe_allow_html=True,
     )
@@ -8948,7 +10292,7 @@ elif page == "Game Trends":
         "<div style='margin-top:10px;'></div>"
         f"<h2 style='text-align:center;color:#FFFFFF;margin-bottom:4px;font-size:1.5em;'>"
         f"{_svg_inline('chart_bar', 24)} Top 4 Performance Profile</h2>"
-        f"<p style='text-align:center;color:#777;font-size:0.85em;margin-bottom:20px;'>"
+        f"<p style='text-align:center;color:var(--muted);font-size:0.85em;margin-bottom:20px;'>"
         f"Pillar ratings — Top 4 vs competition average</p>",
         unsafe_allow_html=True,
     )
@@ -9036,7 +10380,7 @@ elif page == "Game Trends":
             f"<div style='color:#888;font-size:0.72em;text-transform:uppercase;"
             f"letter-spacing:0.5px;margin-bottom:4px;'>{_gt_clean_metric(_gt_sm)}</div>"
             f"<div style='font-size:1.4em;font-weight:900;color:{_sc};'>{_t4v:.1f}</div>"
-            f"<div style='font-size:0.72em;color:#666;margin-top:2px;'>vs {_cv:.1f} "
+            f"<div style='font-size:0.72em;color:var(--muted);margin-top:2px;'>vs {_cv:.1f} "
             f"<span style='color:{_sc};'>({safe_fmt(_d, '+.1f')})</span></div>"
             f"</div>"
         )
@@ -9050,7 +10394,7 @@ elif page == "Game Trends":
     st.markdown(
         f"<h2 style='text-align:center;color:#FFFFFF;margin-bottom:4px;font-size:1.5em;'>"
         f"{_svg_inline('chart_trend', 24)} Top 4 Pillar Trends</h2>"
-        f"<p style='text-align:center;color:#777;font-size:0.85em;margin-bottom:28px;'>"
+        f"<p style='text-align:center;color:var(--muted);font-size:0.85em;margin-bottom:28px;'>"
         f"How the Top 4 ladder teams are trending across each pillar &mdash; Season vs Last 4 Games</p>",
         unsafe_allow_html=True,
     )
@@ -9067,7 +10411,7 @@ elif page == "Game Trends":
         elif diff >= -3:
             return "#FFA500", "linear-gradient(135deg, #FFA50040 0%, #FFA5001a 100%)", "#FFA500"
         else:
-            return "#FF0000", "linear-gradient(135deg, #FF000040 0%, #FF00001a 100%)", "#DD0000"
+            return "#C84055", "linear-gradient(135deg, #C8405540 0%, #C840551a 100%)", "#A83346"
 
     _gt_card_metrics = _gt_all_metrics
     _gt_cols_per_row = 3
@@ -9107,7 +10451,7 @@ elif page == "Game Trends":
                     f"<div style='color:#888;font-size:0.78em;text-transform:uppercase;"
                     f"letter-spacing:0.8px;margin-bottom:6px;'>{_gt_clean_metric(m)}</div>"
                     f"<div style='font-size:2.6em;font-weight:900;color:{color};line-height:1;'>{t4_s:.1f}</div>"
-                    f"<div style='font-size:0.82em;color:#777;margin-top:6px;'>"
+                    f"<div style='font-size:0.82em;color:var(--muted);margin-top:6px;'>"
                     f"vs Comp: <span style='color:#ccc;'>{comp_s:.1f}</span>"
                     f"<span style='color:{color};font-weight:700;margin-left:8px;'>({safe_fmt(adv, '+.1f')})</span>"
                     f"</div>"
@@ -9621,7 +10965,7 @@ elif page == "Club List":
         if has_played:
             bg, fg = rating_colour_for_value(rating_val, league_ratings)
         else:
-            bg, fg = "#444444", "#999999"  # Grey pill for unplayed
+            bg, fg = "#2b323f", "#a3abb5"  # Grey pill for unplayed
 
         age_val = r["AGE"]
         age_str = "—" if pd.isna(age_val) else f"{float(age_val):.1f}"
@@ -9642,9 +10986,9 @@ elif page == "Club List":
         if has_played and not pd.isna(coaches_val) and float(coaches_val) > 0:
             cv_bg, cv_fg = rating_colour_for_value(float(coaches_val), league_coaches)
         elif has_played:
-            cv_bg, cv_fg = "#FF0000", "white"  # Red pill for played but 0 votes
+            cv_bg, cv_fg = "#C84055", "white"  # Red pill for played but 0 votes
         else:
-            cv_bg, cv_fg = "#444444", "#999999"
+            cv_bg, cv_fg = "#2b323f", "#a3abb5"
 
         tog_val = r["TOG %"]
         tog_str = "—" if pd.isna(tog_val) else f"{float(tog_val):.1f}%"
@@ -11321,7 +12665,7 @@ elif page == "Team Age Breakdown":
     age_breakdown_table = age_breakdown_table.sort_values("Team").reset_index(drop=True)
 
     # Compact ranking legend
-    st.markdown("""<div style='display:flex; align-items:center; gap:14px; padding:8px 14px; background:rgba(255,255,255,0.03); border-radius:8px; margin-bottom:16px; flex-wrap:wrap;'><span style='color:#888; font-size:0.75em; font-weight:600; text-transform:uppercase; letter-spacing:0.5px;'>Ranking</span><span style='display:inline-flex; align-items:center; gap:4px;'><span style='width:8px; height:8px; border-radius:50%; background:#008000; display:inline-block;'></span><span style='color:#AAA; font-size:0.75em;'>1-4 Elite</span></span><span style='display:inline-flex; align-items:center; gap:4px;'><span style='width:8px; height:8px; border-radius:50%; background:#90EE90; display:inline-block;'></span><span style='color:#AAA; font-size:0.75em;'>5-7 Good</span></span><span style='display:inline-flex; align-items:center; gap:4px;'><span style='width:8px; height:8px; border-radius:50%; background:#FFD700; display:inline-block;'></span><span style='color:#AAA; font-size:0.75em;'>8-11 Average</span></span><span style='display:inline-flex; align-items:center; gap:4px;'><span style='width:8px; height:8px; border-radius:50%; background:#FFA500; display:inline-block;'></span><span style='color:#AAA; font-size:0.75em;'>12-15 Below Avg</span></span><span style='display:inline-flex; align-items:center; gap:4px;'><span style='width:8px; height:8px; border-radius:50%; background:#FF0000; display:inline-block;'></span><span style='color:#AAA; font-size:0.75em;'>16-18 Poor</span></span></div>""", unsafe_allow_html=True)
+    st.markdown("""<div style='display:flex; align-items:center; gap:14px; padding:8px 14px; background:rgba(255,255,255,0.03); border-radius:8px; margin-bottom:16px; flex-wrap:wrap;'><span style='color:#888; font-size:0.75em; font-weight:600; text-transform:uppercase; letter-spacing:0.5px;'>Ranking</span><span style='display:inline-flex; align-items:center; gap:4px;'><span style='width:8px; height:8px; border-radius:50%; background:#008000; display:inline-block;'></span><span style='color:#AAA; font-size:0.75em;'>1-4 Elite</span></span><span style='display:inline-flex; align-items:center; gap:4px;'><span style='width:8px; height:8px; border-radius:50%; background:#90EE90; display:inline-block;'></span><span style='color:#AAA; font-size:0.75em;'>5-7 Good</span></span><span style='display:inline-flex; align-items:center; gap:4px;'><span style='width:8px; height:8px; border-radius:50%; background:#FFD700; display:inline-block;'></span><span style='color:#AAA; font-size:0.75em;'>8-11 Average</span></span><span style='display:inline-flex; align-items:center; gap:4px;'><span style='width:8px; height:8px; border-radius:50%; background:#FFA500; display:inline-block;'></span><span style='color:#AAA; font-size:0.75em;'>12-15 Below Avg</span></span><span style='display:inline-flex; align-items:center; gap:4px;'><span style='width:8px; height:8px; border-radius:50%; background:#C84055; display:inline-block;'></span><span style='color:#AAA; font-size:0.75em;'>16-18 Poor</span></span></div>""", unsafe_allow_html=True)
     
     # Helper function to get rank color - 5 tier system (returns single color string)
     def get_rank_color_age(rank_val):
@@ -11335,7 +12679,7 @@ elif page == "Team Age Breakdown":
         elif rank_val <= 15:
             return "#FFA500"   # Below Average - Orange
         else:
-            return "#FF0000"   # Poor - Red
+            return "#C84055"   # Poor - Red
     
     # Build display columns: Team + age bands
     display_cols = ["Team"] + AGE_BANDS
@@ -11363,7 +12707,7 @@ elif page == "Team Age Breakdown":
                 pct = row[band]
                 rank_val = int(row[f"{band}_Rank"])
                 bg_color = get_rank_color_age(rank_val)
-                text_color = "black" if bg_color in ("#90EE90", "#FFD700") else "white"
+                text_color = tier_ink(bg_color)
                 html_table += (
                     f"<td>"
                     f"<div style='font-weight:700;font-size:1.05em;color:#E0E0E0;margin-bottom:3px;'>{pct:.1f}%</div>"
@@ -11380,125 +12724,15 @@ elif page == "Team Age Breakdown":
         """
         <div style='margin-top:14px;margin-bottom:10px;padding:14px 16px;border-radius:12px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);'>
             <div style='font-size:1.05em;font-weight:800;color:#FFFFFF;margin-bottom:6px;'>Premiership Readiness Continuum</div>
-            <div style='font-size:0.82em;color:#BFBFBF;'><b>Horizontal</b> = premiership readiness from the age/rating profile (Rebuild → Cliff). <b>Vertical</b> = actual results this season (ladder position, team-rating fallback). The <b>amber curve</b> is the result expected for each readiness level this season — logos <b>above</b> it are overachieving, <b>below</b> are underachieving — and it doubles as the sustainable premiership window: it holds across the leading contenders then arcs down through the Cliff edge, so ageing lists sitting above it are winning on borrowed time.</div>
+            <div style='font-size:0.82em;color:#BFBFBF;'><b>Horizontal</b> = premiership readiness from the age/rating profile (Rebuild → Cliff). <b>Vertical</b> = actual results this season — finishing position, which follows the finals series (premier → 1st, then runner-up, prelim losers and so on, with teams still alive above those already out), so logos shift as September unfolds. The <b>amber curve</b> is the result expected for each readiness level this season — logos <b>above</b> it are overachieving, <b>below</b> are underachieving — and it doubles as the sustainable premiership window: it holds across the leading contenders then arcs down through the Cliff edge, so ageing lists sitting above it are winning on borrowed time.</div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    _band_under22 = next((b for b in AGE_BANDS if "under" in str(b).lower() or "<22" in str(b).lower()), AGE_BANDS[0])
-    _band_22_26 = next((b for b in AGE_BANDS if "22" in str(b) and ("26" in str(b) or "25" in str(b))), AGE_BANDS[1] if len(AGE_BANDS) > 1 else AGE_BANDS[0])
-    _band_26_30 = next(
-        (
-            b
-            for b in AGE_BANDS
-            if "26" in str(b)
-            and ("30" in str(b) or "29" in str(b))
-            and "+" not in str(b)
-        ),
-        AGE_BANDS[2] if len(AGE_BANDS) > 2 else AGE_BANDS[-1],
+    _continuum_df = compute_premiership_readiness(
+        age_contributions, team_totals, AGE_BANDS
     )
-    _band_30p = next(
-        (
-            b
-            for b in AGE_BANDS
-            if (
-                "+" in str(b)
-                or "over" in str(b).lower()
-                or "30+" in str(b).lower()
-                or str(b).strip().lower().startswith("30+")
-            )
-        ),
-        AGE_BANDS[-1],
-    )
-
-    _band_strength = age_contributions.pivot(index="Team", columns="Age_Band", values="Total_Rating_Points").fillna(0.0)
-    for _b in [_band_under22, _band_22_26, _band_26_30, _band_30p]:
-        if _b not in _band_strength.columns:
-            _band_strength[_b] = 0.0
-    _selected_bands = []
-    for _c in [_band_under22, _band_22_26, _band_26_30, _band_30p]:
-        if _c in _band_strength.columns and _c not in _selected_bands:
-            _selected_bands.append(_c)
-    _band_strength = _band_strength[_selected_bands]
-
-    def _band_series(_label: str) -> pd.Series:
-        _v = _band_strength[_label]
-        if isinstance(_v, pd.DataFrame):
-            _v = _v.iloc[:, 0]
-        return _v
-
-    def _minmax_norm(_s: pd.Series | pd.DataFrame) -> pd.Series:
-        if isinstance(_s, pd.DataFrame):
-            _s = _s.iloc[:, 0] if _s.shape[1] else pd.Series(dtype=float)
-        _s = pd.to_numeric(_s, errors="coerce").fillna(0.0)
-        _lo = float(_s.min()) if len(_s) else 0.0
-        _hi = float(_s.max()) if len(_s) else 0.0
-        if _hi <= _lo:
-            return pd.Series(0.5, index=_s.index)
-        return (_s - _lo) / (_hi - _lo)
-
-    def _robust_norm(_s: pd.Series | pd.DataFrame) -> pd.Series:
-        # Logistic-squashed z-score: outlier-robust, keeps [0,1] like min-max but
-        # a single dominant team no longer compresses everyone else.
-        if isinstance(_s, pd.DataFrame):
-            _s = _s.iloc[:, 0] if _s.shape[1] else pd.Series(dtype=float)
-        _s = pd.to_numeric(_s, errors="coerce").fillna(0.0)
-        _mu = float(_s.mean()) if len(_s) else 0.0
-        _sd = float(_s.std(ddof=0)) if len(_s) else 0.0
-        if _sd < 1e-9:
-            return pd.Series(0.5, index=_s.index)
-        return 1.0 / (1.0 + np.exp(-((_s - _mu) / _sd)))
-
-    _u22 = _robust_norm(_band_series(_band_under22))
-    _a22 = _robust_norm(_band_series(_band_22_26))
-    _a26 = _robust_norm(_band_series(_band_26_30))
-    _a30 = _robust_norm(_band_series(_band_30p))
-    _overall = _robust_norm(team_totals.set_index("Team")["Team_Total"]) if not team_totals.empty else pd.Series(0.5, index=_band_strength.index)
-
-    _continuum_scores = pd.DataFrame(index=_band_strength.index)
-    _continuum_scores["Rebuild"] = 0.95 * _u22 + 0.25 * (1 - _overall) - 0.70 * _a26 - 0.45 * _a30 - 0.25 * _a22
-    _continuum_scores["Developing"] = 1.00 * _u22 + 0.55 * _a22 - 0.45 * _a30 - 0.25 * _overall
-    _continuum_scores["Challenging"] = 0.90 * _a26 + 0.80 * _a22 + 0.25 * _u22 - 0.60 * _a30 - 0.15 * (_a22 - _a26).abs()
-    _continuum_scores["Contending"] = 1.00 * _a26 + 0.70 * _a30 + 0.65 * _a22 - 0.25 * _u22 + 0.20 * _overall
-    _continuum_scores["Cliff"] = 1.10 * _a30 + 0.60 * _a26 - 0.65 * _u22 - 0.45 * _a22 + 0.15 * _overall
-
-    _stage_order = ["Rebuild", "Developing", "Challenging", "Contending", "Cliff"]
-    _anchors = {"Rebuild": 8.0, "Developing": 28.0, "Challenging": 50.0, "Contending": 72.0, "Cliff": 92.0}
-
-    # Softmax temperature: <1 sharpens each team toward its dominant stage,
-    # spreading the mid-table instead of blurring everyone to the centre.
-    _softmax_temp = 0.5
-    _score_matrix = _continuum_scores[_stage_order] / _softmax_temp
-    _exp_scores = np.exp(_score_matrix.sub(_score_matrix.max(axis=1), axis=0))
-    _probs = _exp_scores.div(_exp_scores.sum(axis=1), axis=0)
-    _xpos = pd.Series(0.0, index=_probs.index)
-    for _st in _stage_order:
-        _xpos = _xpos + _probs[_st] * _anchors[_st]
-
-    # Fixed calibrated domain (2018-2025 backtest p2/p98 of raw softmax-X) mapped
-    # to [6,94]. Uses constants — NOT per-render min/max — so a team's position
-    # depends only on its own profile and never drifts week to week.
-    _X_DOMAIN_LO, _X_DOMAIN_HI = 40.7, 75.2
-    _xpos = (6.0 + (_xpos - _X_DOMAIN_LO) / (_X_DOMAIN_HI - _X_DOMAIN_LO) * 88.0).clip(6.0, 94.0)
-
-    # Stage label follows horizontal position (anchor-zone midpoints) so each
-    # badge's stage always matches the axis zone it sits in.
-    _stage_cuts = [(18.0, "Rebuild"), (39.0, "Developing"), (61.0, "Challenging"), (82.0, "Contending")]
-
-    def _stage_from_x(_xv: float) -> str:
-        for _thr, _name in _stage_cuts:
-            if float(_xv) < _thr:
-                return _name
-        return "Cliff"
-
-    _primary_stage = _xpos.apply(_stage_from_x)
-
-    _continuum_df = pd.DataFrame({
-        "Team": _continuum_scores.index,
-        "Stage": _primary_stage.values,
-        "X": _xpos.values,
-    }).sort_values("X").reset_index(drop=True)
 
     _stage_palette = {
         "Rebuild": "#d1495b",
@@ -11509,15 +12743,22 @@ elif page == "Team Age Breakdown":
     }
 
     _n_perf = len(_continuum_df)
+    # Finishing position that follows the finals series, so the vertical axis
+    # keeps moving through September instead of freezing on the home-and-away
+    # ladder. Falls back to the plain ladder before finals start.
+    _ladder_pos = load_finals_adjusted_positions(CURRENT_SEASON)
+    _ha_ladder_pos = {}
     _ladder_df = load_afl_ladder_positions()
-    _ladder_pos = {}
     if not _ladder_df.empty and {"Season", "Position", "Team"}.issubset(_ladder_df.columns):
         _cur_ladder = _ladder_df[_ladder_df["Season"] == CURRENT_SEASON]
         for _, _lr in _cur_ladder.iterrows():
             try:
-                _ladder_pos[normalize_team_name(str(_lr["Team"]))] = int(_lr["Position"])
+                _ha_ladder_pos[normalize_team_name(str(_lr["Team"]))] = int(_lr["Position"])
             except (ValueError, TypeError):
                 continue
+    if not _ladder_pos:
+        _ladder_pos = _ha_ladder_pos
+    _finals_live = any(_ladder_pos.get(_t) != _ha_ladder_pos.get(_t) for _t in _ha_ladder_pos)
 
     _team_rating = team_totals.set_index("Team")["Team_Total"] if not team_totals.empty else pd.Series(dtype=float)
     _perf_rank = {}
@@ -11586,6 +12827,7 @@ elif page == "Team Age Breakdown":
     _adj_x = {_d["team"]: _d["x"] for _d in _adj_nodes}
 
     _continuum_logo_html = []
+    _logo_uri = {}   # reused by the over/under achievement table below
     for _i, _r in _continuum_df.iterrows():
         _team = str(_r["Team"])
         _x = float(_adj_x.get(_team, float(np.clip(_r["X"], 2.0, 98.0))))
@@ -11597,7 +12839,15 @@ elif page == "Team Age Breakdown":
         _ou_key, _ou_label = _ou_state(_res)
         _border = _ou_palette[_ou_key]
         _lp = _ladder_pos.get(_team)
-        _lp_txt = f" • Ladder {get_ordinal_suffix(int(_lp))}" if _lp else ""
+        _lp_ha = _ha_ladder_pos.get(_team)
+        if _lp and _finals_live:
+            _lp_txt = f" • {get_ordinal_suffix(int(_lp))}"
+            if _lp_ha and int(_lp_ha) != int(_lp):
+                _lp_txt += f" (ladder {get_ordinal_suffix(int(_lp_ha))})"
+        elif _lp:
+            _lp_txt = f" • Ladder {get_ordinal_suffix(int(_lp))}"
+        else:
+            _lp_txt = ""
         _tip = f"{_team} • {_stage}{_lp_txt} • {_ou_label}"
         _logo_path = get_team_logo_path(_team)
         if _logo_path and os.path.exists(_logo_path):
@@ -11606,6 +12856,7 @@ elif page == "Team Age Breakdown":
                     _b64 = base64.b64encode(_lf.read()).decode("utf-8")
                 _ext = _logo_path.rsplit(".", 1)[-1].lower()
                 _mime = "png" if _ext == "png" else ("jpeg" if _ext in {"jpg", "jpeg"} else _ext)
+                _logo_uri[_team] = f"data:image/{_mime};base64,{_b64}"
                 _continuum_logo_html.append(
                     f"<div title='{_tip}' style='position:absolute;left:calc({_x}% - 22px);top:{_top}px;'>"
                     f"<img src='data:image/{_mime};base64,{_b64}' style='width:44px;height:44px;border-radius:50%;background:#fff;border:3px solid {_border};box-shadow:0 4px 14px rgba(0,0,0,0.35);'/>"
@@ -11691,6 +12942,140 @@ elif page == "Team Age Breakdown":
         unsafe_allow_html=True,
     )
 
+    # ---------------- Over / Under Achievement table ----------------
+    # The residual is in normalised-rank units; × (n-1) turns it back into
+    # "positions better/worse than the readiness profile expects", which is
+    # what the diverging bars are scaled against.
+    _pos_span = max(1.0, float(_n_perf - 1))
+    _ou_rows = []
+    for _t in _continuum_df["Team"]:
+        _res = float(_residual.get(_t, 0.0))
+        _ou_rows.append(
+            {
+                "Team": str(_t),
+                "Stage": str(_continuum_df.set_index("Team").loc[_t, "Stage"]),
+                "X": float(_continuum_df.set_index("Team").loc[_t, "X"]),
+                "Res": _res,
+                "Gap": _res * _pos_span,
+            }
+        )
+    _ou_df = pd.DataFrame(_ou_rows).sort_values("Gap", ascending=False).reset_index(drop=True)
+    _max_gap = max(1.0, float(_ou_df["Gap"].abs().max()))
+
+    # Pill background + ink per stage, each chosen to clear WCAG AA (4.5:1) for
+    # small bold text. The mid-tone stage colours (green, orange, gold) all fail
+    # with white ink, so they take near-black instead. Rebuild's red clears
+    # neither at #d1495b (4.36 white / 4.30 dark), so the pill uses a slightly
+    # deeper red — the chart keeps the original colour.
+    _stage_pill = {
+        "Rebuild":     ("#c84055", "#FFFFFF"),  # 4.86:1
+        "Developing":  ("#f08a24", "#101216"),  # 7.47:1
+        "Challenging": ("#f2c94c", "#101216"),  # 11.82:1
+        "Contending":  ("#2fbf71", "#101216"),  # 7.87:1
+        "Cliff":       ("#4f5d75", "#FFFFFF"),  # 6.66:1
+    }
+
+    _ou_body = []
+    for _i, _r in _ou_df.iterrows():
+        _t = str(_r["Team"])
+        _gap = float(_r["Gap"])
+        _key, _label = _ou_state(float(_r["Res"]))
+        _col = _ou_palette[_key]
+        _stage = str(_r["Stage"])
+        _pill_bg, _pill_ink = _stage_pill.get(_stage, ("#4f5d75", "#FFFFFF"))
+        _pos = _ladder_pos.get(_t)
+        _pos_ha = _ha_ladder_pos.get(_t)
+        _pos_txt = get_ordinal_suffix(int(_pos)) if _pos else "—"
+        if _pos and _pos_ha and _finals_live and int(_pos) != int(_pos_ha):
+            _pos_txt += (
+                f"<span class='fe-ou-sub'> from {get_ordinal_suffix(int(_pos_ha))}</span>"
+            )
+
+        # Diverging bar: zero sits at the centre, overachievers run right.
+        _half = abs(_gap) / _max_gap * 50.0
+        _side = (
+            f"left:50%;border-radius:0 5px 5px 0;"
+            if _gap >= 0
+            else f"right:50%;border-radius:5px 0 0 5px;"
+        )
+        _bar = (
+            f"<div style='position:absolute;{_side}top:50%;transform:translateY(-50%);"
+            f"width:{_half:.1f}%;height:11px;background:{_col};'></div>"
+        )
+
+        _logo = _logo_uri.get(_t)
+        _logo_html = (
+            f"<img src='{_logo}' class='fe-ou-logo'/>"
+            if _logo
+            else f"<span class='fe-ou-logo' style='background:{_col};color:#fff;font-size:0.6em;"
+            f"font-weight:800;text-align:center;line-height:26px;'>{_t[:3].upper()}</span>"
+        )
+
+        _ou_body.append(
+            "<tr>"
+            f"<td class='fe-ou-rank'>{_i + 1}</td>"
+            f"<td class='fe-ou-team'>{_logo_html}{_t}</td>"
+            f"<td><span class='fe-ou-pill' style='background:{_pill_bg};"
+            f"color:{_pill_ink};'>{_stage}</span></td>"
+            f"<td class='fe-ou-num'>{_pos_txt}</td>"
+            f"<td class='fe-ou-num' style='padding-right:14px;'>{_r['X']:.0f}</td>"
+            "<td style='width:34%;'><div class='fe-ou-track'>"
+            "<div class='fe-ou-zero'></div>"
+            f"{_bar}</div></td>"
+            f"<td class='fe-ou-gap' style='color:{_col};'>{_gap:+.1f}</td>"
+            f"<td class='fe-ou-verdict' style='color:{_col};'>{_label}</td>"
+            "</tr>"
+        )
+
+    # Styled for the dark canvas unconditionally. The app is pinned to Streamlit's
+    # dark theme in .streamlit/config.toml, and `prefers-color-scheme` follows the
+    # viewer's OS rather than that config — so gating these colours on that media
+    # query would light-style the table on a dark background. Don't reintroduce it.
+    _ou_css = """
+    <style>
+    .fe-ou-card{margin:4px 0 14px 0;padding:14px 16px;border-radius:12px;
+        background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);}
+    .fe-ou-card h4{font-size:1.0em;font-weight:800;color:#FFFFFF;margin:0 0 4px 0;}
+    .fe-ou-note{font-size:0.8em;color:#9A9A9A;margin-bottom:12px;}
+    .fe-ou-table{width:100%;border-collapse:collapse;font-size:0.9em;}
+    .fe-ou-table th{padding:0 10px 8px 10px;color:#A2A8B4;font-size:0.76em;font-weight:800;
+        text-transform:uppercase;letter-spacing:0.04em;text-align:left;
+        border-bottom:1px solid rgba(255,255,255,0.14);}
+    .fe-ou-table td{padding:9px 10px;border-bottom:1px solid rgba(255,255,255,0.05);}
+    .fe-ou-table tr:last-child td{border-bottom:none;}
+    .fe-ou-rank{color:#9BA2B0;font-weight:700;font-size:0.85em;}
+    .fe-ou-team{color:#F0F0F0;font-weight:700;white-space:nowrap;}
+    .fe-ou-logo{display:inline-block;width:26px;height:26px;border-radius:50%;background:#fff;
+        vertical-align:middle;margin-right:9px;box-shadow:0 1px 4px rgba(0,0,0,0.35);}
+    .fe-ou-num{color:#C8C8C8;text-align:right;white-space:nowrap;}
+    .fe-ou-sub{color:#9BA2B0;font-size:0.86em;}
+    .fe-ou-pill{display:inline-block;padding:2px 10px;border-radius:999px;
+        font-size:0.76em;font-weight:800;white-space:nowrap;}
+    .fe-ou-track{position:relative;height:16px;}
+    .fe-ou-zero{position:absolute;left:50%;top:0;bottom:0;width:1px;background:rgba(255,255,255,0.18);}
+    .fe-ou-gap{font-weight:800;text-align:right;white-space:nowrap;padding-right:12px !important;}
+    .fe-ou-verdict{font-size:0.8em;font-weight:700;white-space:nowrap;}
+    </style>
+    """
+
+    _ou_table = (
+        _ou_css
+        + "<div class='fe-ou-card'>"
+        "<h4>Over &amp; Under Achievement</h4>"
+        "<div class='fe-ou-note'>How far each club's actual finishing position sits above or below "
+        "what its readiness profile expects, measured in ladder positions. "
+        "Biggest overachiever first.</div>"
+        "<table class='fe-ou-table'><thead><tr>"
+        "<th>#</th><th>Team</th><th>Stage</th>"
+        "<th style='text-align:right;'>Finish</th>"
+        "<th style='text-align:right;padding-right:14px;'>Readiness</th>"
+        "<th style='text-align:center;'>Under &#9664; | &#9654; Over</th>"
+        "<th style='text-align:right;padding-right:12px;'>Positions</th>"
+        "<th>Verdict</th>"
+        "</tr></thead><tbody>" + "".join(_ou_body) + "</tbody></table></div>"
+    )
+    st.markdown(_ou_table, unsafe_allow_html=True)
+
     # Professional footer
     render_footer()
 
@@ -11705,6 +13090,11 @@ elif page == "List Ladder":
     _ll_seasons = sorted(get_player_seasons(), reverse=True)
     _ll_time_options = [f"{CURRENT_SEASON} Season", "Last 2 Seasons Average", "Career"] + [str(s) + " Season" for s in _ll_seasons if s != CURRENT_SEASON]
     _ll_time_choice = st.selectbox("Time Period", _ll_time_options, index=0, key="list_ladder_time_period")
+    # Placed before the data load, not just around compute_list_ladder: on a
+    # cold cache load_players is the slow half, and a skeleton that starts
+    # after it has nothing left to cover.
+    _ll_skel = st.empty()
+    _ll_skel.markdown(skeleton_html(10), unsafe_allow_html=True)
 
     _ll_use_summary = False  # flag: True when using summary sheet aggregates
 
@@ -11791,131 +13181,18 @@ elif page == "List Ladder":
     # Get unique teams
     teams = sorted(players_df["Team"].dropna().unique())
     
-    # Load Summary tab to get correct positions (especially Wings)
-    summary_df = load_player_summary()
-    
-    # Create a position mapping from Summary tab
-    summary_positions = {}
-    if "Player" in summary_df.columns and "Position" in summary_df.columns:
-        for _, row in summary_df.iterrows():
-            player_name = row.get("Player", "")
-            position = row.get("Position", "")
-            if pd.notna(player_name) and pd.notna(position):
-                summary_positions[str(player_name).strip()] = str(position).strip()
-    
-    # Load Wing players from AFL_Historical Wings sheet (65 wing players across all teams)
-    wing_players_by_lastname_team = {}
-    try:
-        wings_df = pd.read_excel("data/AFL_Historical_2012_2025.xlsx", sheet_name="Wings")
-        for _, row in wings_df.iterrows():
-            player_name = row.get("Player", "")
-            team = row.get("Team", "")
-            if pd.notna(player_name) and pd.notna(team):
-                # Extract last name for matching (handles full names like "Errol Gulden")
-                name_parts = str(player_name).strip().split()
-                if len(name_parts) >= 1:
-                    last_name = name_parts[-1].lower()
-                    team_str = str(team).strip().lower()
-                    key = (last_name, team_str)
-                    wing_players_by_lastname_team[key] = "Wing"
-    except Exception:
-        pass  # If Wings sheet not available, continue without it
-    
-    # Map players to depth positions, using Traits for Wings, then Summary, then fallback
-    def get_depth_position(player_name, team_name, fallback_position):
-        player_key = str(player_name).strip() if pd.notna(player_name) else ""
-        team_key = str(team_name).strip().lower() if pd.notna(team_name) else ""
-        
-        # First check if player is a Wing (by last name + team match from Traits)
-        if player_key:
-            name_parts = player_key.split()
-            if len(name_parts) >= 2:
-                last_name = name_parts[-1].lower()
-                if (last_name, team_key) in wing_players_by_lastname_team:
-                    return "Wing"
-        
-        # Then check Summary tab positions
-        if player_key in summary_positions:
-            summary_pos = summary_positions[player_key]
-            return map_position_to_depth(summary_pos)
-        
-        # Otherwise use the position from player data
-        return map_position_to_depth(fallback_position) if pd.notna(fallback_position) else "Midfielder"
-    
-    players_df["Depth_Position"] = players_df.apply(
-        lambda row: get_depth_position(row.get("Player"), row.get("Team"), row.get("Position")), axis=1
+    ladder_df, players_df, all_ratings = compute_list_ladder(
+        players_df, teams, _ll_use_summary
     )
-    
-    # Assign tier per position based on percentile within position group
-    # Top 10% = Elite (3 pts), Top 10-30% = A-Grade (2 pts), Top 30-50% = B-Grade (1 pt)
-    players_df["Tier"] = ""
-    players_df["Points"] = 0.0
-    
-    for position in DEPTH_POSITIONS:
-        pos_mask = (players_df["Depth_Position"] == position) & (players_df["Weighted_Rating"] > 0)
-        if not pos_mask.any():
-            continue
-        
-        pos_ratings = players_df.loc[pos_mask, "Weighted_Rating"]
-        
-        # Calculate percentile thresholds within this position
-        elite_threshold = pos_ratings.quantile(0.90)     # top 10%
-        a_grade_threshold = pos_ratings.quantile(0.70)   # top 30%
-        b_grade_threshold = pos_ratings.quantile(0.50)   # top 50%
-        
-        # Assign tiers (check from highest to lowest to handle threshold ties)
-        elite_idx = pos_mask & (players_df["Weighted_Rating"] >= elite_threshold)
-        a_grade_idx = pos_mask & (players_df["Weighted_Rating"] >= a_grade_threshold) & ~elite_idx
-        b_grade_idx = pos_mask & (players_df["Weighted_Rating"] >= b_grade_threshold) & ~elite_idx & ~a_grade_idx
-        
-        players_df.loc[elite_idx, "Tier"] = "Elite"
-        players_df.loc[elite_idx, "Points"] = 3
-        players_df.loc[a_grade_idx, "Tier"] = "A-Grade"
-        players_df.loc[a_grade_idx, "Points"] = 2
-        players_df.loc[b_grade_idx, "Tier"] = "B-Grade"
-        players_df.loc[b_grade_idx, "Points"] = 1
-    
-    # Color coding: for aggregate modes include all rated players; for single-season only those with matches
-    if _ll_use_summary:
-        all_ratings = players_df["RatingPoints_Avg"].dropna()
-    else:
-        all_ratings = players_df.loc[players_df["Matches"] > 0, "RatingPoints_Avg"].dropna()
-    
-    # Build ladder table
-    ladder_data = []
-    
-    for team in teams:
-        team_players = players_df[players_df["Team"] == team]
-        team_row = {"Team": team}
-        total_points = 0
-        
-        for position in DEPTH_POSITIONS:
-            pos_players = team_players[team_players["Depth_Position"] == position]
-            pos_total = pos_players["Points"].sum()
-            team_row[position] = pos_total
-            total_points += pos_total
-        
-        team_row["Total Points"] = total_points
-        ladder_data.append(team_row)
-    
-    # Create DataFrame
-    ladder_df = pd.DataFrame(ladder_data)
-    
-    # Calculate rankings for each position
-    for position in DEPTH_POSITIONS:
-        ladder_df[f"{position}_Rank"] = ladder_df[position].rank(ascending=False, method='min').astype(int)
-    
-    # Sort by total points
-    ladder_df = ladder_df.sort_values("Total Points", ascending=False).reset_index(drop=True)
-    ladder_df["Rank"] = range(1, len(ladder_df) + 1)
+    _ll_skel.empty()
     
     # Compact ranking legend
-    st.markdown("""<div style='display:flex; align-items:center; gap:14px; padding:8px 14px; background:rgba(255,255,255,0.03); border-radius:8px; margin-bottom:6px; flex-wrap:wrap;'><span style='color:#888; font-size:0.75em; font-weight:600; text-transform:uppercase; letter-spacing:0.5px;'>Team Rank</span><span style='display:inline-flex; align-items:center; gap:4px;'><span style='width:8px; height:8px; border-radius:50%; background:#008000; display:inline-block;'></span><span style='color:#AAA; font-size:0.75em;'>1-4 Elite</span></span><span style='display:inline-flex; align-items:center; gap:4px;'><span style='width:8px; height:8px; border-radius:50%; background:#90EE90; display:inline-block;'></span><span style='color:#AAA; font-size:0.75em;'>5-7 Good</span></span><span style='display:inline-flex; align-items:center; gap:4px;'><span style='width:8px; height:8px; border-radius:50%; background:#FFD700; display:inline-block;'></span><span style='color:#AAA; font-size:0.75em;'>8-11 Average</span></span><span style='display:inline-flex; align-items:center; gap:4px;'><span style='width:8px; height:8px; border-radius:50%; background:#FFA500; display:inline-block;'></span><span style='color:#AAA; font-size:0.75em;'>12-15 Below Avg</span></span><span style='display:inline-flex; align-items:center; gap:4px;'><span style='width:8px; height:8px; border-radius:50%; background:#FF0000; display:inline-block;'></span><span style='color:#AAA; font-size:0.75em;'>16-18 Poor</span></span></div>""", unsafe_allow_html=True)
+    st.markdown("""<div style='display:flex; align-items:center; gap:14px; padding:8px 14px; background:rgba(255,255,255,0.03); border-radius:8px; margin-bottom:6px; flex-wrap:wrap;'><span style='color:#888; font-size:0.75em; font-weight:600; text-transform:uppercase; letter-spacing:0.5px;'>Team Rank</span><span style='display:inline-flex; align-items:center; gap:4px;'><span style='width:8px; height:8px; border-radius:50%; background:#008000; display:inline-block;'></span><span style='color:#AAA; font-size:0.75em;'>1-4 Elite</span></span><span style='display:inline-flex; align-items:center; gap:4px;'><span style='width:8px; height:8px; border-radius:50%; background:#90EE90; display:inline-block;'></span><span style='color:#AAA; font-size:0.75em;'>5-7 Good</span></span><span style='display:inline-flex; align-items:center; gap:4px;'><span style='width:8px; height:8px; border-radius:50%; background:#FFD700; display:inline-block;'></span><span style='color:#AAA; font-size:0.75em;'>8-11 Average</span></span><span style='display:inline-flex; align-items:center; gap:4px;'><span style='width:8px; height:8px; border-radius:50%; background:#FFA500; display:inline-block;'></span><span style='color:#AAA; font-size:0.75em;'>12-15 Below Avg</span></span><span style='display:inline-flex; align-items:center; gap:4px;'><span style='width:8px; height:8px; border-radius:50%; background:#C84055; display:inline-block;'></span><span style='color:#AAA; font-size:0.75em;'>16-18 Poor</span></span></div>""", unsafe_allow_html=True)
     st.markdown("""<div style='display:flex; align-items:center; gap:14px; padding:8px 14px; background:rgba(255,255,255,0.03); border-radius:8px; margin-bottom:16px; flex-wrap:wrap;'><span style='color:#888; font-size:0.75em; font-weight:600; text-transform:uppercase; letter-spacing:0.5px;'>Player Tiers</span><span style='display:inline-flex; align-items:center; gap:4px;'><span style='width:8px; height:8px; border-radius:50%; background:#008000; display:inline-block;'></span><span style='color:#AAA; font-size:0.75em;'>Elite — Top 10% per position (3 pts)</span></span><span style='display:inline-flex; align-items:center; gap:4px;'><span style='width:8px; height:8px; border-radius:50%; background:#90EE90; display:inline-block;'></span><span style='color:#AAA; font-size:0.75em;'>A-Grade — Top 30% (2 pts)</span></span><span style='display:inline-flex; align-items:center; gap:4px;'><span style='width:8px; height:8px; border-radius:50%; background:#FFD700; display:inline-block;'></span><span style='color:#AAA; font-size:0.75em;'>B-Grade — Top 50% (1 pt)</span></span></div>""", unsafe_allow_html=True)
     if _ll_use_summary:
-        st.markdown("<p style='color:#666; font-size:0.75em; margin:-8px 0 16px 14px;'>Tiers based on rating percentile within each position group across all rated players. Total Points = sum of player tier points across all positions.</p>", unsafe_allow_html=True)
+        st.markdown("<p style='color:var(--muted); font-size:0.75em; margin:-8px 0 16px 14px;'>Tiers based on rating percentile within each position group across all rated players. Total Points = sum of player tier points across all positions.</p>", unsafe_allow_html=True)
     else:
-        st.markdown("<p style='color:#666; font-size:0.75em; margin:-8px 0 16px 14px;'>Weighted Rating = Rating × Matches (capped at 23 games). Tiers based on percentile within each position group. Total Points = sum of player tier points across all positions.</p>", unsafe_allow_html=True)
+        st.markdown("<p style='color:var(--muted); font-size:0.75em; margin:-8px 0 16px 14px;'>Weighted Rating = Rating × Matches (capped at 23 games). Tiers based on percentile within each position group. Total Points = sum of player tier points across all positions.</p>", unsafe_allow_html=True)
     
     # Helper function to get ordinal suffix
     def get_ordinal_suffix(n):
@@ -11937,7 +13214,7 @@ elif page == "List Ladder":
         elif rank <= 15:
             return "#FFA500"   # Below Average - Orange
         else:
-            return "#FF0000"   # Poor - Red
+            return "#C84055"   # Poor - Red
     
     # Create display table with formatted cells
     display_data = []
@@ -11981,7 +13258,7 @@ elif page == "List Ladder":
             elif col == "Total Points":
                 overall_rank = int(row["Rank"])
                 tp_bg = _ladder_rank_color(overall_rank)
-                tp_text = "black" if tp_bg in ("#90EE90", "#FFD700") else "white"
+                tp_text = tier_ink(tp_bg)
                 html_table += (
                     f"<td style='background:rgba(255,255,255,0.95);border-left:3px solid rgba(255,215,0,0.6);'>"
                     f"<div style='font-weight:800;font-size:1.1em;color:#1a1a1a;margin-bottom:3px;'>{row[col]}</div>"
@@ -11997,7 +13274,7 @@ elif page == "List Ladder":
 
                     rank_val = int(ladder_df.iloc[row_idx][f"{col}_Rank"])
                     bg_color = _ladder_rank_color(rank_val)
-                    text_color = "black" if bg_color in ("#90EE90", "#FFD700") else "white"
+                    text_color = tier_ink(bg_color)
 
                     html_table += (
                         f"<td>"
@@ -12025,7 +13302,7 @@ elif page == "List Ladder":
     # Player contribution info
     st.markdown("<p style='color:#888; font-size:0.8em; margin-bottom:16px;'>Players color-coded by percentile ranking across the competition.</p>", unsafe_allow_html=True)
     if not _ll_use_summary:
-        st.markdown("<p style='color:#777; font-size:0.75em; margin-top:-10px; margin-bottom:16px;'>Single-season player order and tiers are based on Weighted Rating (Rating x Matches, capped at 23).</p>", unsafe_allow_html=True)
+        st.markdown("<p style='color:var(--muted); font-size:0.75em; margin-top:-10px; margin-bottom:16px;'>Single-season player order and tiers are based on Weighted Rating (Rating x Matches, capped at 23).</p>", unsafe_allow_html=True)
     
     if selected_team:
         # Get players for selected team
@@ -12094,7 +13371,7 @@ elif page == "List Ladder":
                             # Players with no games: grey NA pill (single-season only)
                             if not _ll_use_summary and (pd.isna(matches) or matches == 0):
                                 rating_display = "NA"
-                                bg_color, text_color = "#555555", "#AAAAAA"
+                                bg_color, text_color = "#2b323f", "#a3abb5"
                             else:
                                 rating_display = row['Rating']
                                 bg_color, text_color = rating_colour_for_value(rating_val, all_ratings)
@@ -12449,16 +13726,7 @@ elif page == "Team List Summary":
     # Helper function for rank color - 5 tier system
     def get_rank_color_age(rank):
         """5-tier system: Elite (1-4), Good (5-7), Average (8-11), Below Avg (12-15), Poor (16-18)"""
-        if rank <= 4:
-            return "#008000", "white"   # Elite - Dark Green
-        elif rank <= 7:
-            return "#90EE90", "black"   # Good - Light Green
-        elif rank <= 11:
-            return "#FFD700", "black"   # Average - Gold
-        elif rank <= 15:
-            return "#FFA500", "white"   # Below Average - Orange
-        else:
-            return "#FF0000", "white"   # Poor - Red
+        return tier_for_rank(rank)
     
     # Create HTML table for age breakdown (uses unified .fe-table CSS)
     html_age_table = """<table class='fe-table fe-table-striped fe-sortable'>
@@ -14452,9 +15720,16 @@ elif page == "Team Selection Ratings":
             if _fc in _fix_df.columns:
                 _fix_df[_fc] = _fix_df[_fc].replace(_tsr_team_map)
 
+        # Drop rows whose round could not be resolved by the scraper (e.g. a
+        # non-numeric page label like "Wildcard Round") — they cannot be tied
+        # to a fixture and would break the round selector below.
+        if "Round" in _ts_df.columns:
+            _ts_df["Round"] = pd.to_numeric(_ts_df["Round"], errors="coerce")
+            _ts_df = _ts_df[_ts_df["Round"].notna()].copy()
+            _ts_df["Round"] = _ts_df["Round"].astype(int)
+
         if not _ts_df.empty:
             _pr_all_rounds = sorted(_ts_df["Round"].unique())
-            _pr_latest_round = int(_pr_all_rounds[-1])
             _pr_round_labels = {r: "Opening Round" if r == 0 else f"Round {int(r)}" for r in _pr_all_rounds}
 
             _upcoming_round = st.selectbox(
@@ -16078,7 +17353,7 @@ elif page == "Ladder":
             elif pos <= 10:
                 pos_bg, pos_fg = "#FFD700", "black"
             else:
-                pos_bg, pos_fg = "#FF0000", "white"
+                pos_bg, pos_fg = "#C84055", "white"
 
             # Bottom border for rows 6 and 10
             border_style = ""
@@ -16158,7 +17433,7 @@ elif page == "Ladder":
         </table>
         '''
 
-        render_sortable_table(html_table, height=1200)
+        render_sortable_table(html_table)
 
     # Professional footer
     render_footer()
@@ -16488,7 +17763,7 @@ elif page == "List Breakdown - Traits":
                 color = "#FFA500"   # Below Average - Orange
                 text_color = "white"
             else:
-                color = "#FF0000"   # Poor - Red
+                color = "#C84055"   # Poor - Red
                 text_color = "white"
             
             team_stats[trait_name] = {
@@ -16679,16 +17954,7 @@ elif page == "List Breakdown - Traits":
     # Helper function to get color based on rank - 5 tier system
     def get_ladder_rank_color(rank, total=18):
         """5-tier system: Elite (1-4), Good (5-7), Average (8-11), Below Avg (12-15), Poor (16-18)"""
-        if rank <= 4:
-            return "#008000", "white"   # Elite - Dark Green
-        elif rank <= 7:
-            return "#90EE90", "black"   # Good - Light Green
-        elif rank <= 11:
-            return "#FFD700", "black"   # Average - Gold
-        elif rank <= 15:
-            return "#FFA500", "white"   # Below Average - Orange
-        else:
-            return "#FF0000", "white"   # Poor - Red
+        return tier_for_rank(rank)
     
     # Build HTML table using fe-table with ct-pill badges (matching Ladder page style)
     # Prepare series for percentile-based pill colouring on trait values
@@ -16744,7 +18010,7 @@ elif page == "List Breakdown - Traits":
     </table>
     """
 
-    render_sortable_table(_tl_html_table, height=1100)
+    render_sortable_table(_tl_html_table)
     
     # ========== TEAM TRAIT COMPARISON SECTION ==========
     st.markdown("---")
@@ -17688,7 +18954,7 @@ elif page == "Contract Status":
         if has_played:
             bg_rating, fg_rating = rating_colour_for_value(rating_val, df[display_rating_col].dropna())
         else:
-            bg_rating, fg_rating = "#444444", "#999999"
+            bg_rating, fg_rating = "#2b323f", "#a3abb5"
 
         age_val = r["AGE"]
         age_str = "—" if pd.isna(age_val) else f"{float(age_val):.1f}"
@@ -18099,7 +19365,7 @@ elif page == "Contract Status":
                 if _hp:
                     _bg_r, _fg_r = rating_colour_for_value(_rv, _cws_league_ratings)
                 else:
-                    _bg_r, _fg_r = "#444444", "#999999"
+                    _bg_r, _fg_r = "#2b323f", "#a3abb5"
                 _age_s = "—" if pd.isna(r["AGE"]) else f"{float(r['AGE']):.1f}"
                 _gm_s = "—" if pd.isna(_gv) else str(int(_gv))
                 _rt_s = "—" if pd.isna(_rv) else f"{float(_rv):.1f}"
@@ -18450,7 +19716,7 @@ elif page == "Watch List":
                     if _wl_has_played:
                         _wl_bg_r, _wl_fg_r = rating_colour_for_value(_wl_rv, _wl_league_ratings)
                     else:
-                        _wl_bg_r, _wl_fg_r = "#444444", "#999999"
+                        _wl_bg_r, _wl_fg_r = "#2b323f", "#a3abb5"
 
                     _wl_age_s = "—" if pd.isna(_wl_rr["AGE"]) else f"{float(_wl_rr['AGE']):.1f}"
                     _wl_gm_s = "—" if pd.isna(_wl_gv) else str(int(_wl_gv))
@@ -18623,7 +19889,7 @@ elif page == "Watch List":
                 "Good": ("#90EE90", "#000000"),
                 "Average": ("#FFD700", "#000000"),
                 "Below Average": ("#FFA500", "#FFFFFF"),
-                "Poor": ("#FF0000", "#FFFFFF"),
+                "Poor": ("#C84055", "#FFFFFF"),
                 "Unknown": ("#888888", "#FFFFFF"),
             }
 
@@ -18649,7 +19915,7 @@ elif page == "Watch List":
                 if _wla_has_played:
                     _wla_bg_r, _wla_fg_r = rating_colour_for_value(_wla_rv, _wl_all_ratings)
                 else:
-                    _wla_bg_r, _wla_fg_r = "#444444", "#999999"
+                    _wla_bg_r, _wla_fg_r = "#2b323f", "#a3abb5"
 
                 _wla_age = pd.to_numeric(_wla_r.get(_wl_age_col_auto), errors="coerce")
                 _wla_age_s = "—" if pd.isna(_wla_age) else f"{float(_wla_age):.1f}"
@@ -18711,7 +19977,11 @@ elif page == "Game Predictor":
 
 # ================= IDP (INDIVIDUAL DEVELOPMENT PLAN) =================
 elif page == "IDP":
-    st.markdown(f"""<div style="background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);padding: 40px 20px;border-radius: 16px;box-shadow: 0 8px 24px rgba(0,0,0,0.4);margin-bottom: 32px;text-align: center;"><h1 style="color: #FFFFFF;font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-weight: 900;font-size: 48px;margin: 0 0 12px 0;letter-spacing: 0.02em;text-shadow: 2px 2px 8px rgba(0,0,0,0.5);">{_svg_inline('list', 24)} Individual Development Plan</h1><p style="color: rgba(255,255,255,0.8);font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size: 16px;margin: 0;font-weight: 600;letter-spacing: 0.03em;">Comprehensive player analysis with position benchmarking and comparison tools</p></div>""", unsafe_allow_html=True)
+    render_page_header(
+        "Individual Development Plan",
+        "Comprehensive player analysis with position benchmarking and comparison tools",
+        "list",
+    )
     
     # Enhanced styling
     st.markdown("""
@@ -18941,7 +20211,7 @@ elif page == "IDP":
         if fc_mode and _player_rating is not None:
             _tier_label = get_fc_rating_label(convert_trait_to_fc_rating(_player_rating))
         elif _player_rating is not None:
-            _tier_map = {"#008000": "Elite", "#90EE90": "Good", "#FFD700": "Average", "#FFA500": "Below Average", "#FF0000": "Poor"}
+            _tier_map = {"#008000": "Elite", "#90EE90": "Good", "#FFD700": "Average", "#FFA500": "Below Average", "#C84055": "Poor"}
             _tier_label = _tier_map.get(_rating_bg, "")
         else:
             _tier_label = "N/A"
@@ -19118,7 +20388,7 @@ elif page == "IDP":
             delta_bg = player_bg
             delta_text = player_text
         else:
-            delta_bg = "#FF0000" if delta < -0.5 else "#FF6B6B"
+            delta_bg = "#C84055" if delta < -0.5 else "#FF6B6B"
             delta_text = "#FFFFFF"
         
         # Format values based on FC mode
@@ -20268,7 +21538,7 @@ elif page == "Custom Player Comparison":
             "Good": ("#90EE90", "#000000"),
             "Average": ("#FFD700", "#000000"),
             "Below Average": ("#FFA500", "#FFFFFF"),
-            "Poor": ("#FF0000", "#FFFFFF")
+            "Poor": ("#C84055", "#FFFFFF")
         }
         return colors.get(rating_label, ("#666666", "#FFFFFF"))
     
@@ -21423,14 +22693,20 @@ elif page == "Game Model Scorecard":
             
             percentile = (total - rank + 1) / total * 100
             
+            # NOTE: this scorecard uses FOUR tiers, not five — it has never
+            # had the gold Average band, and its cut-points (85/60/35) differ
+            # from the standard equal-20% bands. Colours now come from the
+            # shared tokens, but the thresholds and the missing band are left
+            # exactly as they were so existing scorecards don't silently
+            # re-tier. Worth reconciling deliberately, not as a side effect.
             if percentile >= 85:
-                return "#008000", "white"  # Dark Green
+                return TIER_ELITE
             elif percentile >= 60:
-                return "#90EE90", "black"  # Light Green
+                return TIER_GOOD
             elif percentile >= 35:
-                return "#FFA500", "white"  # Orange
+                return TIER_BELOW
             else:
-                return "#FF0000", "white"  # Red
+                return TIER_POOR
         
         def format_ordinal(rank):
             """Format rank as ordinal"""
@@ -21839,7 +23115,7 @@ elif page == "Game Model Scorecard":
             Colour coding: <span style='color: #008000;'>■</span> Top 15% | 
             <span style='color: #90EE90;'>■</span> 60-85% | 
             <span style='color: #FFA500;'>■</span> 35-60% | 
-            <span style='color: #FF0000;'>■</span> Bottom 35%
+            <span style='color: #C84055;'>■</span> Bottom 35%
         </div>
         """, unsafe_allow_html=True)
         
@@ -22208,7 +23484,7 @@ elif page == "Player Rating Matrix":
                         return "#FFD700", "#000"
                     if v >= p20:
                         return "#FFA500", "#000"
-                    return "#FF0000", "#fff"
+                    return "#C84055", "#fff"
 
                 def _matrix_colour(v, is_votes=False, is_brownlow=False):
                     if pd.isna(v):
@@ -22225,7 +23501,7 @@ elif page == "Player Rating Matrix":
                         return "#FFD700"
                     if v >= q20:
                         return "#FFA500"
-                    return "#FF0000"
+                    return "#C84055"
 
                 def _text_colour(bg, v=None, is_votes=False, is_brownlow=False):
                     if is_brownlow and v is not None and not pd.isna(v):
@@ -22373,7 +23649,7 @@ function _mrSort(ci) {{
 <span style='color:#90EE90;'>■</span> 60-80th |
 <span style='color:#FFD700;'>■</span> 40-60th |
 <span style='color:#FFA500;'>■</span> 20-40th |
-<span style='color:#FF0000;'>■</span> Bottom 20% |
+<span style='color:#C84055;'>■</span> Bottom 20% |
 Faded = didn't play (rating carried from prior round) |
 — Under 3 games / No trait rating |
 Scale: 1.0 – 5.0
@@ -22385,7 +23661,7 @@ Scale: 1.0 – 5.0
 <span style='color:#90EE90;'>■</span> 60-80th |
 <span style='color:#FFD700;'>■</span> 40-60th |
 <span style='color:#FFA500;'>■</span> 20-40th |
-<span style='color:#FF0000;'>■</span> Bottom 20%
+<span style='color:#C84055;'>■</span> Bottom 20%
 </div>""", unsafe_allow_html=True)
 
                 # Summary stats
@@ -22466,7 +23742,7 @@ Scale: 1.0 – 5.0
                     if data.empty:
                         return (
                             f"<div style='background:rgba(20,20,30,0.95);border-radius:14px;"
-                            f"border:1px solid rgba(255,255,255,0.08);padding:20px;text-align:center;color:#666;'>"
+                            f"border:1px solid rgba(255,255,255,0.08);padding:20px;text-align:center;color:var(--muted);'>"
                             f"No data available yet</div>"
                         )
                     rows = ""
@@ -22572,7 +23848,7 @@ Scale: 1.0 – 5.0
             """Build a competition leaderboard card HTML.
             all_values: optional full-population Series for percentile colouring."""
             if df.empty:
-                return f"<div style='background:rgba(20,20,30,0.95);border-radius:14px;border:1px solid rgba(255,255,255,0.08);padding:20px;text-align:center;color:#666;'>No data available for {title}</div>"
+                return f"<div style='background:rgba(20,20,30,0.95);border-radius:14px;border:1px solid rgba(255,255,255,0.08);padding:20px;text-align:center;color:var(--muted);'>No data available for {title}</div>"
             player_col = [c for c in df.columns if c not in ("Avg", "Tot", "GP", "Team", "_sort")][0]
             display_col = df["_sort"].iloc[0] if "_sort" in df.columns else "Avg"
             rows = ""
