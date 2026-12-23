@@ -14631,14 +14631,26 @@ elif page == "Best 23":
         except Exception:
             return ""
 
-    def _pill(val: str, bg="rgba(255,255,255,0.08)", fg="#FFFFFF", big=False):
-        fs = "34px" if big else "16px"
-        pad = "16px 22px" if big else "10px 14px"
+    def _pill(val: str, bg="rgba(255,255,255,0.08)", fg="#FFFFFF", big=False, fluid=False):
+        # fluid=True sizes the pill to its container instead of forcing a fixed
+        # min-width. The three-up centre stats sit in a ~230px column, where the
+        # fixed 120/220px widths added up to 484px and spilled over the magnet
+        # columns on either side. Only those call sites pass fluid=True; the big
+        # scoreboard headers keep the original fixed sizing.
+        if fluid:
+            fs = "22px" if big else "15px"
+            pad = "14px 8px" if big else "9px 6px"
+            minw = "0"
+            box = "display:flex;width:100%;box-sizing:border-box;overflow:hidden;"
+        else:
+            fs = "34px" if big else "16px"
+            pad = "16px 22px" if big else "10px 14px"
+            minw = "220px" if big else "120px"
+            box = "display:inline-flex;"
         br = "18px"
-        minw = "220px" if big else "120px"
         return (
             f"<div style=\""
-            f"display:inline-flex;"
+            f"{box}"
             f"align-items:center;"
             f"justify-content:center;"
             f"padding:{pad};"
@@ -14654,14 +14666,14 @@ elif page == "Best 23":
             f"\">{val}</div>"
         )
 
-    def _diff_pill(d):
+    def _diff_pill(d, fluid=False):
         if d is None or (isinstance(d, float) and d != d):
-            return _pill("—", bg="rgba(255,255,255,0.06)", big=True)
+            return _pill("—", bg="rgba(255,255,255,0.06)", big=True, fluid=fluid)
         if d > 0:
-            return _pill(safe_fmt(d, "+.2f"), bg="rgba(0,180,90,0.55)", big=True)
+            return _pill(safe_fmt(d, "+.2f"), bg="rgba(0,180,90,0.55)", big=True, fluid=fluid)
         if d < 0:
-            return _pill(safe_fmt(d, "+.2f"), bg="rgba(220,60,60,0.55)", big=True)
-        return _pill(safe_fmt(d, "+.2f"), bg="rgba(255,255,255,0.14)", big=True)
+            return _pill(safe_fmt(d, "+.2f"), bg="rgba(220,60,60,0.55)", big=True, fluid=fluid)
+        return _pill(safe_fmt(d, "+.2f"), bg="rgba(255,255,255,0.14)", big=True, fluid=fluid)
 
     # ------------------------------
     # Build logo b64 (uses your working helper)
@@ -14926,18 +14938,18 @@ elif page == "Best 23":
 
         # Titles above each pill set (clearer what numbers mean)
         hdr = f"""
-        <div style="display:flex;gap:12px;justify-content:center;align-items:flex-start;">
-        <div style="text-align:center;">
-            <div style="font-size:10px;opacity:0.65;letter-spacing:0.05em;margin-bottom:6px;font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">TEAM A AVG</div>
-            {_pill("—" if a is None else f"{a:.1f}")}
+        <div style="display:flex;gap:8px;width:100%;justify-content:center;align-items:flex-start;">
+        <div style="text-align:center;flex:1 1 0;min-width:0;">
+            <div style="font-size:9px;opacity:0.65;letter-spacing:0.02em;margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">TEAM A AVG</div>
+            {_pill("—" if a is None else f"{a:.1f}", fluid=True)}
         </div>
-        <div style="text-align:center;">
-            <div style="font-size:10px;opacity:0.65;letter-spacing:0.05em;margin-bottom:6px;font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">NET (A−B)</div>
-            {_diff_pill(None if d is None else round(d,1))}
+        <div style="text-align:center;flex:1.7 1 0;min-width:0;">
+            <div style="font-size:9px;opacity:0.65;letter-spacing:0.02em;margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">NET (A−B)</div>
+            {_diff_pill(None if d is None else round(d,1), fluid=True)}
         </div>
-        <div style="text-align:center;">
-            <div style="font-size:10px;opacity:0.65;letter-spacing:0.05em;margin-bottom:6px;font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">TEAM B AVG</div>
-            {_pill("—" if b is None else f"{b:.1f}")}
+        <div style="text-align:center;flex:1 1 0;min-width:0;">
+            <div style="font-size:9px;opacity:0.65;letter-spacing:0.02em;margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">TEAM B AVG</div>
+            {_pill("—" if b is None else f"{b:.1f}", fluid=True)}
         </div>
         </div>
         """
@@ -15447,8 +15459,8 @@ elif page == "Team Selection Ratings":
     import pandas as pd
     import streamlit.components.v1 as components
 
-    render_page_header("Team Selection Ratings", "Match-day squads with season & game ratings", "trophy")
-    render_breadcrumb([("Home", "Home"), ("Best 23", "Best 23"), ("Team Selection Ratings", None)])
+    render_page_header("Team Selection Ratings", "Match-day squads with season & game ratings", "shield")
+    render_breadcrumb([("Home", "Home"), ("Team Selection Ratings", None)])
 
     # =====================================================
     # HELPERS
@@ -15535,14 +15547,26 @@ elif page == "Team Selection Ratings":
         except Exception:
             return ""
 
-    def _tsr_pill(val: str, bg="rgba(255,255,255,0.08)", fg="#FFFFFF", big=False):
-        fs = "34px" if big else "16px"
-        pad = "16px 22px" if big else "10px 14px"
+    def _tsr_pill(val: str, bg="rgba(255,255,255,0.08)", fg="#FFFFFF", big=False, fluid=False):
+        # fluid=True sizes the pill to its container instead of forcing a fixed
+        # min-width. The three-up centre stats sit in a ~230px column, where the
+        # fixed 120/220px widths added up to 484px and spilled over the magnet
+        # columns on either side. Only those call sites pass fluid=True; the big
+        # scoreboard headers keep the original fixed sizing.
+        if fluid:
+            fs = "22px" if big else "15px"
+            pad = "14px 8px" if big else "9px 6px"
+            minw = "0"
+            box = "display:flex;width:100%;box-sizing:border-box;overflow:hidden;"
+        else:
+            fs = "34px" if big else "16px"
+            pad = "16px 22px" if big else "10px 14px"
+            minw = "220px" if big else "120px"
+            box = "display:inline-flex;"
         br = "18px"
-        minw = "220px" if big else "120px"
         return (
             f"<div style=\""
-            f"display:inline-flex;"
+            f"{box}"
             f"align-items:center;"
             f"justify-content:center;"
             f"padding:{pad};"
@@ -15558,14 +15582,14 @@ elif page == "Team Selection Ratings":
             f"\">{val}</div>"
         )
 
-    def _tsr_diff_pill(d):
+    def _tsr_diff_pill(d, fluid=False):
         if d is None or (isinstance(d, float) and d != d):
-            return _tsr_pill("—", bg="rgba(255,255,255,0.06)", big=True)
+            return _tsr_pill("—", bg="rgba(255,255,255,0.06)", big=True, fluid=fluid)
         if d > 0:
-            return _tsr_pill(safe_fmt(d, "+.2f"), bg="rgba(0,180,90,0.55)", big=True)
+            return _tsr_pill(safe_fmt(d, "+.2f"), bg="rgba(0,180,90,0.55)", big=True, fluid=fluid)
         if d < 0:
-            return _tsr_pill(safe_fmt(d, "+.2f"), bg="rgba(220,60,60,0.55)", big=True)
-        return _tsr_pill(safe_fmt(d, "+.2f"), bg="rgba(255,255,255,0.14)", big=True)
+            return _tsr_pill(safe_fmt(d, "+.2f"), bg="rgba(220,60,60,0.55)", big=True, fluid=fluid)
+        return _tsr_pill(safe_fmt(d, "+.2f"), bg="rgba(255,255,255,0.14)", big=True, fluid=fluid)
 
     def _tsr_magnet_html(row, series_for_colour, dim=False):
         first, last = _tsr_split_name(row["Player"])
@@ -15599,18 +15623,18 @@ elif page == "Team Selection Ratings":
         b = _tsr_avg_rating(b_df)
         d = None if (a is None or b is None) else (a - b)
         hdr = f"""
-        <div style="display:flex;gap:12px;justify-content:center;align-items:flex-start;">
-        <div style="text-align:center;">
-            <div style="font-size:10px;opacity:0.65;letter-spacing:0.05em;margin-bottom:6px;font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">TEAM A AVG</div>
-            {_tsr_pill("—" if a is None else f"{a:.1f}")}
+        <div style="display:flex;gap:8px;width:100%;justify-content:center;align-items:flex-start;">
+        <div style="text-align:center;flex:1 1 0;min-width:0;">
+            <div style="font-size:9px;opacity:0.65;letter-spacing:0.02em;margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">TEAM A AVG</div>
+            {_tsr_pill("—" if a is None else f"{a:.1f}", fluid=True)}
         </div>
-        <div style="text-align:center;">
-            <div style="font-size:10px;opacity:0.65;letter-spacing:0.05em;margin-bottom:6px;font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">NET (A−B)</div>
-            {_tsr_diff_pill(None if d is None else round(d,1))}
+        <div style="text-align:center;flex:1.7 1 0;min-width:0;">
+            <div style="font-size:9px;opacity:0.65;letter-spacing:0.02em;margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">NET (A−B)</div>
+            {_tsr_diff_pill(None if d is None else round(d,1), fluid=True)}
         </div>
-        <div style="text-align:center;">
-            <div style="font-size:10px;opacity:0.65;letter-spacing:0.05em;margin-bottom:6px;font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">TEAM B AVG</div>
-            {_tsr_pill("—" if b is None else f"{b:.1f}")}
+        <div style="text-align:center;flex:1 1 0;min-width:0;">
+            <div style="font-size:9px;opacity:0.65;letter-spacing:0.02em;margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">TEAM B AVG</div>
+            {_tsr_pill("—" if b is None else f"{b:.1f}", fluid=True)}
         </div>
         </div>
         """
