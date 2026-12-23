@@ -261,10 +261,37 @@ def main():
                     'Draft_Pick': row['Draft_Pick']
                 }
         
+        # Squad lists carry a middle initial where two players share a name
+        # ("Bailey J. Williams" at West Coast vs "Bailey Williams" at the
+        # Bulldogs), but the contracts page prints the plain name. Index a
+        # second, initial-stripped key per team so those players still match --
+        # only where it stays unambiguous within that team.
+        def _strip_initial(name):
+            return re.sub(r'\s+[A-Z]\.?\s+', ' ', f" {name} ").strip()
+
+        contracts_no_initial = {}
+        _seen = set()
+        for (_team, _name) in contracts_lookup:
+            _key = (_team, _strip_initial(_name))
+            if _key == (_team, _name):
+                continue
+            if _key in _seen:
+                contracts_no_initial.pop(_key, None)
+                continue
+            _seen.add(_key)
+            contracts_no_initial[_key] = contracts_lookup[(_team, _name)]
+
         # Apply to base data
         def get_contract_info(row):
             key = (row['Team'], row['Player_Normalized'])
-            return contracts_lookup.get(key, {})
+            hit = contracts_lookup.get(key)
+            if hit is not None:
+                return hit
+            stripped = (row['Team'], _strip_initial(row['Player_Normalized']))
+            hit = contracts_lookup.get(stripped)
+            if hit is not None:
+                return hit
+            return contracts_no_initial.get(key, {})
         
         def get_draft_info(row):
             return drafts_lookup.get(row['Player_Normalized'], {})

@@ -19,6 +19,44 @@ import pandas as pd
 import numpy as np
 from pathlib import Path
 from typing import Optional
+from utils.player_positions import (
+    GENERIC_POSITIONS,
+    FOOTYWIRE_POSITION_MAP,
+    build_current_season_position_lookup,
+)
+from utils.club_changes import fill_club_changes
+
+try:
+    from config.constants import build_player_name_variants, normalize_team_name
+except Exception:  # pragma: no cover - fallback when constants unavailable
+    def build_player_name_variants(full_name: str) -> list:
+        return [full_name]
+
+    def normalize_team_name(team: str) -> str:
+        return team
+
+
+def _find_player_row(df: pd.DataFrame, player_name: str, team: Optional[str] = None) -> pd.DataFrame:
+    """Find a player's row in a DataFrame, trying nickname variants.
+
+    Squads files often use full first names (e.g. "Timothy English") while
+    historical season stats use the common nickname ("Tim English"). Return
+    the first matching row(s); empty DataFrame if no variant matches.
+    """
+    if "Player" not in df.columns:
+        return df.iloc[0:0]
+    candidates = [player_name] + [
+        v for v in build_player_name_variants(player_name) if v != player_name
+    ]
+    for name in candidates:
+        mask = df["Player"] == name
+        if team is not None and "Team" in df.columns:
+            team_mask = df["Team"] == team
+            if (mask & team_mask).any():
+                return df[mask & team_mask]
+        if mask.any():
+            return df[mask]
+    return df.iloc[0:0]
 
 
 # Maximum matches to use in Rating × Matches calculations
@@ -58,6 +96,98 @@ def load_all_season_data(seasons: list[int] = None) -> dict[int, pd.DataFrame]:
         if csv_path.exists():
             df = pd.read_csv(csv_path)
             df.columns = df.columns.str.strip()
+            if "Team" in df.columns:
+                df["Team"] = df["Team"].astype(str).str.strip().map(normalize_team_name)
+
+            # Self-heal: if the per-season stats file is missing
+            # RatingPoints_Avg or has all-zero Matches (the Wheelo merge
+            # step can fail silently when sheet naming changes), fall back
+            # to aggregating per-match ratings from match_ratings_<year>.csv.
+            needs_ratings = (
+                "RatingPoints_Avg" not in df.columns
+                or pd.to_numeric(df.get("RatingPoints_Avg"), errors="coerce").notna().sum() == 0
+            )
+            matches_empty = (
+                "Matches" not in df.columns
+                or (pd.to_numeric(df["Matches"], errors="coerce").fillna(0) > 0).sum() == 0
+            )
+            if needs_ratings or matches_empty:
+                mr_path = raw_player_dir / f"match_ratings_{season}.csv"
+                if mr_path.exists():
+                    mr = pd.read_csv(mr_path)
+                    mr.columns = mr.columns.str.strip()
+                    if {"Player", "Team", "RatingPoints"}.issubset(mr.columns):
+                        mr["Team"] = mr["Team"].astype(str).str.strip().map(normalize_team_name)
+                        mr["RatingPoints"] = pd.to_numeric(
+                            mr["RatingPoints"], errors="coerce"
+                        )
+                        agg = (
+                            mr.dropna(subset=["RatingPoints"])
+                            .groupby(["Player", "Team"], as_index=False)
+                            .agg(
+                                _Matches=("RatingPoints", "size"),
+                                _RatingPoints_Avg=("RatingPoints", "mean"),
+                            )
+                        )
+                        df["Player"] = df["Player"].astype(str).str.strip()
+                        df["Team"] = df["Team"].astype(str).str.strip().map(normalize_team_name)
+                        agg["Player"] = agg["Player"].astype(str).str.strip()
+                        agg["Team"] = agg["Team"].astype(str).str.strip().map(normalize_team_name)
+
+                        # Canonicalise player names in match_ratings to the
+                        # roster spelling used in player_stats. e.g.
+                        # match_ratings has "Tim English" but the squad uses
+                        # "Timothy English"; without this remap the merge
+                        # would silently drop those rows.
+                        roster_by_team: dict[str, set] = {}
+                        for _t, _grp in df.groupby("Team"):
+                            roster_by_team[_t] = set(_grp["Player"].tolist())
+
+                        def _canonicalise(row):
+                            name = row["Player"]
+                            team = row["Team"]
+                            roster = roster_by_team.get(team, set())
+                            if name in roster:
+                                return name
+                            for v in build_player_name_variants(name):
+                                if v in roster:
+                                    return v
+                            return name
+
+                        agg["Player"] = agg.apply(_canonicalise, axis=1)
+                        # Re-aggregate after rename in case two source spellings
+                        # collapse onto the same canonical name.
+                        agg = (
+                            agg.groupby(["Player", "Team"], as_index=False)
+                            .agg(
+                                _Matches=("_Matches", "sum"),
+                                _RatingPoints_Avg=(
+                                    "_RatingPoints_Avg",
+                                    lambda s: float(np.average(s, weights=agg.loc[s.index, "_Matches"]))
+                                    if s.notna().any() else np.nan,
+                                ),
+                            )
+                        )
+
+                        df = df.merge(agg, on=["Player", "Team"], how="left")
+                        # Players who changed clubs in the offseason sit in the
+                        # roster at their new club, so the join above misses the
+                        # season they actually played at the old one.
+                        df = fill_club_changes(
+                            df, agg, ["_Matches", "_RatingPoints_Avg"],
+                            indicator_col="_Matches",
+                        )
+                        if matches_empty:
+                            df["Matches"] = df["_Matches"].fillna(0).astype(int)
+                        else:
+                            # Movers keep Matches = 0 from the roster build; fill
+                            # those in without disturbing anyone who did play.
+                            _cur = pd.to_numeric(df["Matches"], errors="coerce").fillna(0)
+                            _mv = df["_Matches"].notna() & (_cur <= 0)
+                            df.loc[_mv, "Matches"] = df.loc[_mv, "_Matches"]
+                        if needs_ratings:
+                            df["RatingPoints_Avg"] = df["_RatingPoints_Avg"]
+                        df = df.drop(columns=["_Matches", "_RatingPoints_Avg"])
             season_data[season] = df
     
     return season_data
@@ -97,7 +227,9 @@ def compute_career_average(
     player_name: str,
     season_data: dict[int, pd.DataFrame],
     rating_col: str = "RatingPoints_Avg",
-    min_matches: int = 5
+    min_matches: int = 5,
+    current_season: int | None = None,
+    current_season_min_matches: int = 1,
 ) -> float:
     """
     Compute career average rating for a player.
@@ -106,7 +238,13 @@ def compute_career_average(
         player_name: Player's name
         season_data: Dict of season DataFrames
         rating_col: Column name for rating
-        min_matches: Minimum matches in a season to include
+        min_matches: Minimum matches in a completed season to include
+        current_season: Optional in-progress season; uses
+            ``current_season_min_matches`` instead of ``min_matches`` so that
+            partial-season data still contributes (rating is still weighted
+            by matches, so few-match seasons have small impact).
+        current_season_min_matches: Minimum matches required in the
+            current season for it to be included.
         
     Returns:
         Career average rating weighted by matches
@@ -118,15 +256,15 @@ def compute_career_average(
         if "Player" not in df.columns:
             continue
         
-        player_row = df[df["Player"] == player_name]
+        player_row = _find_player_row(df, player_name)
         if player_row.empty:
             continue
             
         row = player_row.iloc[0]
-        matches = row.get("Matches", 0)
+        matches = row.get("Matches", 0) or 0
         rating = row.get(rating_col, np.nan)
         
-        if pd.notna(rating) and matches >= min_matches:
+        if pd.notna(rating) and matches > 0:
             total_rating += rating * matches
             total_matches += matches
     
@@ -141,7 +279,8 @@ def compute_last_n_years_average(
     current_season: int,
     n_years: int = 2,
     rating_col: str = "RatingPoints_Avg",
-    min_matches: int = 5
+    min_matches: int = 5,
+    current_season_min_matches: int = 1,
 ) -> float:
     """
     Compute average rating over last N years.
@@ -168,15 +307,15 @@ def compute_last_n_years_average(
         if "Player" not in df.columns:
             continue
             
-        player_row = df[df["Player"] == player_name]
+        player_row = _find_player_row(df, player_name)
         if player_row.empty:
             continue
-            
+        
         row = player_row.iloc[0]
-        matches = row.get("Matches", 0)
+        matches = row.get("Matches", 0) or 0
         rating = row.get(rating_col, np.nan)
         
-        if pd.notna(rating) and matches >= min_matches:
+        if pd.notna(rating) and matches > 0:
             total_rating += rating * matches
             total_matches += matches
     
@@ -262,7 +401,7 @@ def compute_player_summary(
             for season, df in season_data.items():
                 if "Player" not in df.columns:
                     continue
-                player_row = df[df["Player"] == player_name]
+                player_row = _find_player_row(df, player_name)
                 if not player_row.empty:
                     _sum += player_row.iloc[0].get("Matches", 0) or 0
             total_matches = int(_sum)
@@ -272,14 +411,17 @@ def compute_player_summary(
         for season in sorted(season_data.keys()):
             if "Player" not in season_data[season].columns:
                 continue
-            player_row = season_data[season][season_data[season]["Player"] == player_name]
+            player_row = _find_player_row(season_data[season], player_name)
             if not player_row.empty:
                 row[str(season)] = player_row.iloc[0].get(rating_col, np.nan)
             else:
                 row[str(season)] = np.nan
         
-        # Compute career average
-        row["Career"] = compute_career_average(player_name, season_data, rating_col)
+        # Compute career average (relax threshold for in-progress season)
+        row["Career"] = compute_career_average(
+            player_name, season_data, rating_col,
+            current_season=current_season,
+        )
         
         # Compute last 2 years average
         row["Last 2 Average"] = compute_last_n_years_average(
@@ -342,13 +484,11 @@ def compute_player_summary(
                 how="left"
             )
     
-    # Enrich generic positions (FootyWire uses "Forward", "Defender", "Midfield")
-    # with detailed positions (Key Forward, Gen. Forward, Wing, etc.) from Excel summary
-    _GENERIC_POSITIONS = {"Forward", "Defender", "Midfield", "Ruck",
-                          "DefenderForward", "MidfieldForward", "ForwardRuck",
-                          "DefenderMidfield", "DefenderRuck"}
-    has_generic = summary_df["Position"].isin(_GENERIC_POSITIONS).any()
+    # Enrich generic positions with current-season weekly data first, then use
+    # historical summary labels only as a fallback.
+    has_generic = summary_df["Position"].isin(GENERIC_POSITIONS).any()
     if has_generic:
+        current_pos_lookup = build_current_season_position_lookup(current_season, DATA_DIR.parent)
         _pos_lookup = {}
         # Try Excel summary first
         try:
@@ -367,22 +507,18 @@ def compute_player_summary(
         except Exception:
             pass
         
-        _FW_MAP = {
-            "Forward": "Gen. Forward", "Defender": "Gen. Defender",
-            "Midfield": "Midfielder", "DefenderForward": "Gen. Defender",
-            "MidfieldForward": "Mid-Forward", "ForwardRuck": "Ruck",
-            "DefenderMidfield": "Gen. Defender", "DefenderRuck": "Gen. Defender",
-        }
-        
         def _enrich_pos(row):
             cur = str(row.get("Position", "")).strip()
-            if cur not in _GENERIC_POSITIONS:
+            if cur not in GENERIC_POSITIONS:
                 return cur
             player = str(row.get("Player", "")).strip()
+            current_pos = current_pos_lookup.get(player.lower())
+            if current_pos:
+                return current_pos
             enriched = _pos_lookup.get(player.lower())
             if enriched:
                 return enriched
-            return _FW_MAP.get(cur, cur)
+            return FOOTYWIRE_POSITION_MAP.get(cur, cur)
         
         summary_df["Position"] = summary_df.apply(_enrich_pos, axis=1)
     

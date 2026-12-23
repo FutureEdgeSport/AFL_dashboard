@@ -46,6 +46,148 @@ LOG_DIR = BASE_DIR / "logs"
 VENV_PYTHON = BASE_DIR / ".venv" / "bin" / "python"  # Fallback if conda not available
 CONDA_ENV = "afl"
 
+
+from utils.club_changes import fill_club_changes as _fill_club_changes
+
+
+def _apply_match_ratings_fallback(year: int, stats_path: Path, squads_path: Path) -> tuple[int, int]:
+    """Backfill raw player matches/ratings from match_ratings when workbook merges miss."""
+    import pandas as pd
+    import re as re_mod
+    from config.constants import build_player_name_variants, normalize_team_name
+    from utils.safe_io import safe_csv_write
+
+    mr_path = BASE_DIR / "data" / "raw" / "player" / f"match_ratings_{year}.csv"
+    if not mr_path.exists():
+        return 0, 0
+
+    mr_df = pd.read_csv(mr_path)
+    if not {"Player", "Team", "RatingPoints"}.issubset(mr_df.columns):
+        return 0, 0
+
+    mr_df["Player"] = mr_df["Player"].astype(str).str.strip()
+    mr_df["Team"] = mr_df["Team"].astype(str).str.strip().map(normalize_team_name)
+    mr_df["RatingPoints"] = pd.to_numeric(mr_df["RatingPoints"], errors="coerce")
+    if "CoachesVotes" in mr_df.columns:
+        mr_df["CoachesVotes"] = pd.to_numeric(mr_df["CoachesVotes"], errors="coerce")
+    if "TimeOnGround" in mr_df.columns:
+        mr_df["TimeOnGround"] = pd.to_numeric(mr_df["TimeOnGround"], errors="coerce")
+
+    def _aggregate(roster_df):
+        """Aggregate the season's per-match ratings against one roster's spellings.
+
+        match_ratings carries broadcast-style names ("Cam Rayner", "Tim
+        English", "Jacob van Rooyen") while the rosters carry formal ones
+        ("Cameron Rayner", "Timothy English", "Jacob Van Rooyen"). Without
+        canonicalising first, a plain (Player, Team) join silently drops those
+        players and they end up with no season at all -- the same symptom a
+        club change causes. compute_player_summary already does this when it
+        self-heals; the raw layer has to do it too, otherwise populating these
+        files here switches that self-heal off and loses the names it fixed.
+        """
+        def _key(name):
+            # Fold case and punctuation so "Connor Macdonald" matches
+            # "Connor MacDonald" and "Jacob van Rooyen" matches "Jacob Van
+            # Rooyen". Initials keep their own key ("Bailey J. Williams" never
+            # collapses onto "Bailey Williams").
+            return re_mod.sub(r"[^a-z0-9]", "", str(name).lower())
+
+        work = mr_df.dropna(subset=["RatingPoints"]).copy()
+        if roster_df is not None and not roster_df.empty and "Player" in roster_df.columns:
+            roster_by_team = {}
+            for _t, _g in roster_df.groupby("Team"):
+                roster_by_team[_t] = {
+                    _key(_p): str(_p).strip()
+                    for _p in _g["Player"].astype(str).str.strip()
+                }
+
+            def _canonicalise(row):
+                name, team = row["Player"], row["Team"]
+                roster = roster_by_team.get(team, {})
+                hit = roster.get(_key(name))
+                if hit:
+                    return hit
+                for variant in build_player_name_variants(name):
+                    hit = roster.get(_key(variant))
+                    if hit:
+                        return hit
+                return name
+
+            work["Player"] = work.apply(_canonicalise, axis=1)
+
+        return (
+            work.groupby(["Player", "Team"], as_index=False)
+            .agg(
+                Matches_mr=("RatingPoints", "size"),
+                RatingPoints_Avg_mr=("RatingPoints", "mean"),
+                CoachesVotes_Avg_mr=("CoachesVotes", "mean") if "CoachesVotes" in mr_df.columns else ("RatingPoints", lambda s: pd.NA),
+                TimeOnGround_mr=("TimeOnGround", "mean") if "TimeOnGround" in mr_df.columns else ("RatingPoints", lambda s: pd.NA),
+            )
+        )
+
+    stats_updated = 0
+    if stats_path.exists():
+        stats_df = pd.read_csv(stats_path)
+        stats_df["Player"] = stats_df["Player"].astype(str).str.strip()
+        stats_df["Team"] = stats_df["Team"].astype(str).str.strip().map(normalize_team_name)
+        agg = _aggregate(stats_df)
+        stats_df = stats_df.merge(agg, on=["Player", "Team"], how="left")
+        stats_df = _fill_club_changes(
+            stats_df, agg,
+            ["Matches_mr", "RatingPoints_Avg_mr", "CoachesVotes_Avg_mr", "TimeOnGround_mr"],
+            indicator_col="Matches_mr",
+        )
+
+        if "Matches" not in stats_df.columns:
+            stats_df["Matches"] = 0
+        stats_matches = pd.to_numeric(stats_df["Matches"], errors="coerce").fillna(0)
+        stats_mask = stats_df["Matches_mr"].notna() & (stats_matches <= 0)
+        stats_df.loc[stats_mask, "Matches"] = stats_df.loc[stats_mask, "Matches_mr"]
+
+        if "RatingPoints_Avg" not in stats_df.columns:
+            stats_df["RatingPoints_Avg"] = pd.NA
+        stats_rating = pd.to_numeric(stats_df["RatingPoints_Avg"], errors="coerce")
+        rating_mask = stats_df["RatingPoints_Avg_mr"].notna() & (stats_rating.isna() | (stats_rating <= 0))
+        stats_df.loc[rating_mask, "RatingPoints_Avg"] = stats_df.loc[rating_mask, "RatingPoints_Avg_mr"]
+
+        if "CoachesVotes_Avg" not in stats_df.columns:
+            stats_df["CoachesVotes_Avg"] = pd.NA
+        coaches = pd.to_numeric(stats_df["CoachesVotes_Avg"], errors="coerce")
+        coaches_mask = stats_df["CoachesVotes_Avg_mr"].notna() & (coaches.isna() | (coaches <= 0))
+        stats_df.loc[coaches_mask, "CoachesVotes_Avg"] = stats_df.loc[coaches_mask, "CoachesVotes_Avg_mr"]
+
+        if "TimeOnGround" not in stats_df.columns:
+            stats_df["TimeOnGround"] = pd.NA
+        tog = pd.to_numeric(stats_df["TimeOnGround"], errors="coerce")
+        tog_mask = stats_df["TimeOnGround_mr"].notna() & (tog.isna() | (tog <= 0))
+        stats_df.loc[tog_mask, "TimeOnGround"] = stats_df.loc[tog_mask, "TimeOnGround_mr"]
+
+        stats_updated = int((pd.to_numeric(stats_df["Matches"], errors="coerce").fillna(0) > 0).sum())
+        stats_df = stats_df.drop(columns=[c for c in ["Matches_mr", "RatingPoints_Avg_mr", "CoachesVotes_Avg_mr", "TimeOnGround_mr"] if c in stats_df.columns])
+        safe_csv_write(stats_df, stats_path)
+
+    squads_updated = 0
+    if squads_path.exists():
+        squads_df = pd.read_csv(squads_path)
+        squads_df["Player"] = squads_df["Player"].astype(str).str.strip()
+        squads_df["Team"] = squads_df["Team"].astype(str).str.strip().map(normalize_team_name)
+        agg = _aggregate(squads_df)
+        squads_df = squads_df.merge(agg[["Player", "Team", "Matches_mr"]], on=["Player", "Team"], how="left")
+        squads_df = _fill_club_changes(
+            squads_df, agg[["Player", "Team", "Matches_mr"]], ["Matches_mr"],
+            indicator_col="Matches_mr",
+        )
+        if "Matches_Current" not in squads_df.columns:
+            squads_df["Matches_Current"] = 0
+        sq_matches = pd.to_numeric(squads_df["Matches_Current"], errors="coerce").fillna(0)
+        sq_mask = squads_df["Matches_mr"].notna() & (sq_matches <= 0)
+        squads_df.loc[sq_mask, "Matches_Current"] = squads_df.loc[sq_mask, "Matches_mr"]
+        squads_updated = int((pd.to_numeric(squads_df["Matches_Current"], errors="coerce").fillna(0) > 0).sum())
+        squads_df = squads_df.drop(columns=[c for c in ["Matches_mr"] if c in squads_df.columns])
+        safe_csv_write(squads_df, squads_path)
+
+    return stats_updated, squads_updated
+
 # Determine which Python to use
 def get_python():
     """Get the correct Python executable (conda preferred, .venv fallback)."""
@@ -483,10 +625,36 @@ def run_inline_step(name, description):
                 return nick_map, still_unmatched
 
             xl = pd.ExcelFile(wheelo_path)
-            # Process each "Wheelo {year} Season" sheet
-            for sheet in xl.sheet_names:
-                if "Season" not in sheet:
+            # Process each season-rating sheet. Historic sheets were named
+            # "Wheelo {year} Season"; current Wheelo workbook uses
+            # "Wheelo {year} L10" (rolling last-10 average) and
+            # "Wheelo {year} L5". Accept either pattern, preferring "Season"
+            # then "L10" if multiple are present for the same year.
+            def _sheet_priority(name: str) -> int:
+                low = name.lower()
+                if "season" in low:
+                    return 0
+                if "l10" in low:
+                    return 1
+                if "l5" in low:
+                    return 2
+                return 99
+
+            rating_sheets = [
+                s for s in xl.sheet_names
+                if ("season" in s.lower() or "l10" in s.lower() or "l5" in s.lower())
+                and re_mod.search(r'(\d{4})', s)
+            ]
+            # Keep one sheet per year (highest priority = lowest score)
+            best_per_year: dict[str, str] = {}
+            for s in rating_sheets:
+                m = re_mod.search(r'(\d{4})', s)
+                if not m:
                     continue
+                yr = m.group(1)
+                if yr not in best_per_year or _sheet_priority(s) < _sheet_priority(best_per_year[yr]):
+                    best_per_year[yr] = s
+            for sheet in best_per_year.values():
                 year_match = re_mod.search(r'(\d{4})', sheet)
                 if not year_match:
                     continue
@@ -536,6 +704,12 @@ def run_inline_step(name, description):
 
                     stats_df = stats_df.merge(
                         wheelo_merge, on=["Player", "Team"], how="left")
+                    _w_cols = [f"{c}_wheelo" for c in update_cols]
+                    if "Matches_wheelo" in _w_cols:
+                        stats_df = _fill_club_changes(
+                            stats_df, wheelo_merge, _w_cols,
+                            indicator_col="Matches_wheelo",
+                        )
 
                     # Overwrite with Wheelo values where available
                     for col in update_cols:
@@ -571,6 +745,10 @@ def run_inline_step(name, description):
                             columns={"Matches": "Matches_wheelo"}, inplace=True)
                         squads_df = squads_df.merge(
                             matches_merge, on=["Player", "Team"], how="left")
+                        squads_df = _fill_club_changes(
+                            squads_df, matches_merge, ["Matches_wheelo"],
+                            indicator_col="Matches_wheelo",
+                        )
                         mask = squads_df["Matches_wheelo"].notna()
                         if "Matches_Current" not in squads_df.columns:
                             squads_df["Matches_Current"] = 0
@@ -582,6 +760,15 @@ def run_inline_step(name, description):
                         matched_count = mask.sum()
                         logging.info(f"  Updated squads_{year}.csv: "
                                      f"{matched_count} players matched from Wheelo")
+
+                stats_updated, squads_updated = _apply_match_ratings_fallback(
+                    int(year), stats_path, squads_path
+                )
+                if stats_updated or squads_updated:
+                    logging.info(
+                        f"  Match-ratings fallback refreshed raw player files: "
+                        f"player_stats={stats_updated} players, squads={squads_updated} players"
+                    )
 
             elapsed = time.time() - start
             logging.info(f"  DONE [{name}] in {elapsed:.1f}s")

@@ -185,6 +185,8 @@ PLAYER_NICKNAME_MAP: Dict[str, str] = {
     "jacob": "jake", "jake": "jacob",
     "isaac": "izak",
     "callum": "cal", "cal": "callum",
+    # Footywire lists him as Jackson Macrae; match data says Jack Macrae.
+    "jackson": "jack", "jack": "jackson",
 }
 
 
